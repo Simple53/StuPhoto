@@ -40,3 +40,6 @@ dist/
 Thumbs.db
 *.tmp
 *.log
+
+# 照片压缩包
+*.zip

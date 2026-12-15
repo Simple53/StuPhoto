@@ -22,7 +22,10 @@ import csv
 import io
 import json
 import re
+import shutil
 import sys
+import tempfile
+import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -394,6 +397,42 @@ def build_demo_pack(output_path: Path, include_optional: bool = True) -> None:
     print(f"[完成] 已生成纯虚构演示数据包：{output_path}（共 {len(students)} 人）")
 
 
+def fix_zip_name(info: zipfile.ZipInfo) -> str:
+    """修复旧版 Windows 压缩工具产生的 GBK 中文文件名乱码。"""
+    name = info.filename
+    if info.flag_bits & 0x800:
+        return name
+    try:
+        return name.encode("cp437").decode("gbk")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return name
+
+
+def extract_photo_zip(zip_path: Path, dest: Path) -> list[Path]:
+    """安全解压照片压缩包（防 zip slip，忽略非图片），返回解压出的文件列表。"""
+    dest.mkdir(parents=True, exist_ok=True)
+    root = dest.resolve()
+    files: list[Path] = []
+    with zipfile.ZipFile(zip_path) as zf:
+        for info in zf.infolist():
+            if info.is_dir():
+                continue
+            rel = fix_zip_name(info).replace("\\", "/")
+            base = rel.rsplit("/", 1)[-1]
+            if base.startswith(".") or rel.startswith("__MACOSX/"):
+                continue
+            if Path(base).suffix.lower() not in IMAGE_EXTS:
+                continue
+            target = (dest / rel).resolve()
+            if root not in target.parents:
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with zf.open(info) as src, target.open("wb") as dst:
+                shutil.copyfileobj(src, dst)
+            files.append(target)
+    return files
+
+
 def build_real_pack(
     excel_path: Path,
     photos_dir: Path,
@@ -402,6 +441,39 @@ def build_real_pack(
     max_side: int,
     quality: int,
     skip_missing_photo: bool,
+) -> None:
+    """照片路径可以是文件夹，也可以直接是照片压缩包 (.zip)。"""
+    if not photos_dir.exists():
+        raise FileNotFoundError(f"未找到照片文件夹或压缩包：{photos_dir}")
+    if photos_dir.is_file():
+        if photos_dir.suffix.lower() != ".zip":
+            raise FileNotFoundError(f"照片路径需为文件夹或 .zip 压缩包：{photos_dir}")
+        if not zipfile.is_zipfile(photos_dir):
+            raise ValueError(f"不是有效的 zip 压缩包：{photos_dir}")
+        with tempfile.TemporaryDirectory(prefix="stuphoto_zip_") as tmp:
+            extracted = extract_photo_zip(photos_dir, Path(tmp))
+            if not extracted:
+                raise ValueError(f"压缩包内没有可用照片：{photos_dir}")
+            _build_real_pack_from_dir(
+                excel_path, Path(tmp), output_path, pack_name,
+                max_side, quality, skip_missing_photo, source_label=photos_dir,
+            )
+        return
+    _build_real_pack_from_dir(
+        excel_path, photos_dir, output_path, pack_name,
+        max_side, quality, skip_missing_photo,
+    )
+
+
+def _build_real_pack_from_dir(
+    excel_path: Path,
+    photos_dir: Path,
+    output_path: Path,
+    pack_name: str,
+    max_side: int,
+    quality: int,
+    skip_missing_photo: bool,
+    source_label: Path | None = None,
 ) -> None:
     if not excel_path.exists():
         raise FileNotFoundError(f"未找到 Excel/CSV 文件：{excel_path}")
@@ -415,7 +487,10 @@ def build_real_pack(
         if opt not in present_fields:
             print(f"      [提示] 可选字段 {opt} 未在表格中出现，已自动跳过。")
 
-    print(f"[2/4] 正在扫描照片目录：{photos_dir}")
+    if source_label is not None:
+        print(f"[2/4] 正在解压并扫描照片压缩包：{source_label}")
+    else:
+        print(f"[2/4] 正在扫描照片目录：{photos_dir}")
     photo_files = scan_photos(photos_dir)
     print(f"      共发现 {len(photo_files)} 张图片")
 
@@ -474,7 +549,7 @@ def main() -> int:
         description="学情考核助手 (StuPhoto) 本地数据打包脚本（纯离线）"
     )
     parser.add_argument("--excel", type=str, help="学生信息 Excel (.xlsx) 或 CSV (.csv) 路径")
-    parser.add_argument("--photos", type=str, help="学生照片文件夹路径")
+    parser.add_argument("--photos", type=str, help="学生照片文件夹或照片压缩包 (.zip) 路径")
     parser.add_argument("--output", type=str, default="stuphoto_pack.json", help="输出数据包路径（默认 stuphoto_pack.json）")
     parser.add_argument("--name", type=str, default="", help="数据包显示名称（默认取 Excel 文件名）")
     parser.add_argument("--max-side", type=int, default=480, help="照片长边最大像素（默认 480）")

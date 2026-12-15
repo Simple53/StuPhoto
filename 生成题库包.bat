@@ -17,7 +17,7 @@ if %errorlevel% neq 0 (
 set /p EXCEL_PATH=请拖入或输入学生信息 Excel (.xlsx/.csv) 路径并回车: 
 set "EXCEL_PATH=%EXCEL_PATH:"=%"
 
-set /p PHOTO_DIR=请拖入或输入学生照片文件夹路径并回车: 
+set /p PHOTO_DIR=请拖入或输入学生照片文件夹 / 照片压缩包 (.zip) 路径并回车: 
 set "PHOTO_DIR=%PHOTO_DIR:"=%"
 
 set /p OUT_NAME=输出文件名（直接回车默认 stuphoto_pack.json）: 

@@ -71,6 +71,7 @@
   let lastExamWrongIds = [];
   let quickCsvFile = null;
   let quickPhotoFiles = [];
+  let quickZipFiles = [];
 
   // 当前练习/抽测会话态
   let activeSession = null;
@@ -2191,12 +2192,13 @@
     renderSettingsPane();
   }
 
-  // 网页端快捷导入：CSV + 多选照片
+  // 网页端快捷导入：CSV + 多选照片 / 照片压缩包 (.zip)
   function openQuickImportModal() {
     quickCsvFile = null;
     quickPhotoFiles = [];
+    quickZipFiles = [];
     document.getElementById('quickCsvLabel').textContent = '1. 选择学生名单 (.csv)';
-    document.getElementById('quickPhotosLabel').textContent = '2. 多选学生照片（可全选）';
+    document.getElementById('quickPhotosLabel').textContent = '2. 选择学生照片或照片压缩包 (.zip)';
     document.getElementById('quickImportStatus').textContent = '';
     openModal('quickImportModal');
   }
@@ -2209,12 +2211,94 @@
     document.getElementById('quickCsvLabel').textContent = `已选名单：${f.name}`;
   }
 
+  function isZipFile(f) {
+    return /\.zip$/i.test(f.name || '') || /zip/i.test(f.type || '');
+  }
+
   function onQuickPhotosPicked(event) {
     const files = Array.from(event.target.files || []);
     event.target.value = '';
     if (!files.length) return;
-    quickPhotoFiles = files;
-    document.getElementById('quickPhotosLabel').textContent = `已选照片：${files.length} 张`;
+    quickPhotoFiles = files.filter(f => !isZipFile(f));
+    quickZipFiles = files.filter(isZipFile);
+    const parts = [];
+    if (quickZipFiles.length) parts.push(`压缩包 ${quickZipFiles.map(f => f.name).join('、')}`);
+    if (quickPhotoFiles.length) parts.push(`照片 ${quickPhotoFiles.length} 张`);
+    document.getElementById('quickPhotosLabel').textContent = `已选：${parts.join(' + ')}`;
+  }
+
+  // 纯本地 zip 解析（支持 store / deflate，兼容 Windows GBK 中文文件名，零外部依赖）
+  function decodeZipEntryName(bytes, isUtf8) {
+    if (isUtf8) return new TextDecoder('utf-8').decode(bytes);
+    try {
+      return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    } catch (e) {
+      try { return new TextDecoder('gbk').decode(bytes); } catch (e2) { return new TextDecoder('utf-8').decode(bytes); }
+    }
+  }
+
+  async function inflateRawBytes(bytes) {
+    if (typeof DecompressionStream === 'undefined') {
+      throw new Error('当前浏览器不支持直接解压 zip，请升级浏览器/WebView，或先手动解压后多选照片');
+    }
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
+    return new Uint8Array(await new Response(stream).arrayBuffer());
+  }
+
+  async function extractImagesFromZip(zipFile) {
+    const buf = await zipFile.arrayBuffer();
+    if (buf.byteLength < 22) throw new Error(`不是有效的压缩包：${zipFile.name}`);
+    const dv = new DataView(buf);
+    let eocd = -1;
+    const minPos = Math.max(0, buf.byteLength - 65557);
+    for (let i = buf.byteLength - 22; i >= minPos; i--) {
+      if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
+    }
+    if (eocd < 0) throw new Error(`无法识别压缩包格式（仅支持 .zip）：${zipFile.name}`);
+    const total = dv.getUint16(eocd + 10, true);
+    let pos = dv.getUint32(eocd + 16, true);
+    if (total === 0xffff || pos === 0xffffffff) {
+      throw new Error(`压缩包过大（Zip64），请先解压后多选照片：${zipFile.name}`);
+    }
+
+    const images = [];
+    for (let n = 0; n < total; n++) {
+      if (pos + 46 > buf.byteLength || dv.getUint32(pos, true) !== 0x02014b50) break;
+      const flags = dv.getUint16(pos + 8, true);
+      const method = dv.getUint16(pos + 10, true);
+      const compSize = dv.getUint32(pos + 20, true);
+      const nameLen = dv.getUint16(pos + 28, true);
+      const extraLen = dv.getUint16(pos + 30, true);
+      const commentLen = dv.getUint16(pos + 32, true);
+      const localOffset = dv.getUint32(pos + 42, true);
+      const nameBytes = new Uint8Array(buf, pos + 46, nameLen);
+      const name = decodeZipEntryName(nameBytes, !!(flags & 0x800)).replace(/\\/g, '/');
+      pos += 46 + nameLen + extraLen + commentLen;
+
+      if (!name || name.endsWith('/') || name.startsWith('__MACOSX/')) continue;
+      const base = name.split('/').pop();
+      if (!base || base.startsWith('.') || !/\.(jpe?g|png|webp|bmp)$/i.test(base)) continue;
+      if (flags & 0x1) continue; // 跳过加密条目
+
+      if (localOffset + 30 > buf.byteLength || dv.getUint32(localOffset, true) !== 0x04034b50) continue;
+      const lNameLen = dv.getUint16(localOffset + 26, true);
+      const lExtraLen = dv.getUint16(localOffset + 28, true);
+      const dataStart = localOffset + 30 + lNameLen + lExtraLen;
+      if (dataStart + compSize > buf.byteLength) continue;
+      const compBytes = new Uint8Array(buf, dataStart, compSize);
+      let data;
+      try {
+        if (method === 0) data = compBytes;
+        else if (method === 8) data = await inflateRawBytes(compBytes);
+        else continue;
+      } catch (e) {
+        continue;
+      }
+      const ext = base.toLowerCase().split('.').pop();
+      const mime = ext === 'png' ? 'image/png' : (ext === 'webp' ? 'image/webp' : (ext === 'bmp' ? 'image/bmp' : 'image/jpeg'));
+      images.push(new File([data], base, { type: mime }));
+    }
+    return images;
   }
 
   function parseCsvText(text) {
@@ -2329,8 +2413,18 @@
         photo: ''
       })).filter(s => s.studentId && s.name);
 
+      // 如选择了照片压缩包，先在浏览器本地解压出其中的图片
+      let photoFileList = quickPhotoFiles.slice();
+      for (let zi = 0; zi < quickZipFiles.length; zi++) {
+        const zf = quickZipFiles[zi];
+        statusEl.textContent = `正在本地解压照片压缩包：${zf.name} ...`;
+        const extracted = await extractImagesFromZip(zf);
+        if (!extracted.length) throw new Error(`压缩包中没有可用的图片：${zf.name}`);
+        photoFileList = photoFileList.concat(extracted);
+      }
+
       // 匹配照片
-      const photoMeta = quickPhotoFiles.map(f => ({
+      const photoMeta = photoFileList.map(f => ({
         file: f,
         compact: f.name.replace(/\.[^.]+$/, '').replace(/[\s_\-+.()（）]+/g, '')
       }));
