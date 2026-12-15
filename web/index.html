@@ -711,14 +711,17 @@
     /* 首页学情考核主卡与快捷模块 */
     .hero-exam-card {
       margin: 12px 20px 0;
-      padding: 16px;
+      padding: 14px 16px;
       border: 1.5px solid var(--primary-border);
-      border-radius: 14px;
+      border-radius: 12px;
       background: var(--card-bg);
       display: flex;
-      flex-direction: column;
+      align-items: center;
+      justify-content: space-between;
       gap: 12px;
+      cursor: pointer;
     }
+    .hero-exam-card:active { background: var(--primary-light); }
     .quick-action-grid {
       display: grid;
       grid-template-columns: repeat(2, 1fr);
@@ -739,30 +742,113 @@
     .quick-action-title { font-size: 14px; font-weight: 800; color: var(--text-main); }
     .quick-action-sub { font-size: 11.5px; color: var(--text-sub); line-height: 1.4; }
 
-    /* 设置页子菜单导航 */
-    .settings-subnav {
-      display: grid;
-      grid-template-columns: repeat(4, 1fr);
-      gap: 6px;
-      padding: 10px 20px 2px;
+    /* 设置页响应式主从布局（直角无圆角矩形） */
+    .settings-shell {
+      display: flex;
+      flex-direction: column;
+      flex: 1;
+      min-height: 0;
+    }
+    .settings-menu-list {
+      display: flex;
+      flex-direction: column;
       background: var(--card-bg);
     }
-    .settings-subnav-btn {
-      padding: 8px 4px;
-      border-radius: 9px;
-      border: 1.5px solid var(--border);
-      background: var(--bg);
+    .settings-menu-item {
+      width: 100%;
+      border: none;
+      border-bottom: 1px solid var(--border);
+      border-radius: 0;
+      background: var(--card-bg);
+      color: var(--text-main);
+      padding: 15px 20px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      cursor: pointer;
+      text-align: left;
+      font-family: inherit;
+    }
+    .settings-menu-item:active { background: var(--bg); }
+    .settings-menu-item-title {
+      font-size: 14.5px;
+      font-weight: 800;
+      color: var(--text-main);
+    }
+    .settings-menu-item-sub {
+      font-size: 11.5px;
       color: var(--text-sub);
-      font-size: 12px;
+      margin-top: 2px;
+    }
+    .settings-detail-col {
+      display: none;
+      flex-direction: column;
+      flex: 1;
+      min-width: 0;
+    }
+    .settings-mobile-backbar {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: var(--card-bg);
+      position: sticky;
+      top: 0;
+      z-index: 16;
+    }
+    .settings-back-btn {
+      border: none;
+      background: transparent;
+      color: var(--primary);
+      font-size: 13.5px;
       font-weight: 800;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      padding: 4px 6px 4px 0;
       font-family: inherit;
-      text-align: center;
     }
-    .settings-subnav-btn.active {
-      background: var(--primary);
-      border-color: var(--primary);
-      color: #ffffff;
+    /* 手机端打开详情页时隐藏竖排菜单与主标题栏 */
+    #paneSettings.mobile-detail-open .pane-section-header { display: none; }
+    #paneSettings.mobile-detail-open .settings-menu-list { display: none; }
+    #paneSettings.mobile-detail-open .settings-detail-col { display: flex; }
+
+    /* 电脑端 (>=768px)：左侧竖排直角标签，右侧直接显示设置内容 */
+    @media (min-width: 768px) {
+      .app-viewport.wide-settings { max-width: 820px; }
+      .bottom-tabbar.wide-settings { max-width: 820px; }
+      #paneSettings.mobile-detail-open .pane-section-header { display: flex; }
+      .settings-shell {
+        flex-direction: row;
+        align-items: stretch;
+      }
+      .settings-menu-list {
+        width: 196px;
+        flex-shrink: 0;
+        border-right: 1px solid var(--border);
+        display: flex !important;
+      }
+      .settings-menu-item {
+        padding: 14px 16px;
+        border-left: 3px solid transparent;
+        border-radius: 0;
+      }
+      .settings-menu-item.active {
+        background: var(--primary-light);
+        border-left-color: var(--primary);
+      }
+      .settings-menu-item.active .settings-menu-item-title {
+        color: var(--primary);
+      }
+      .settings-menu-arrow { display: none; }
+      .settings-detail-col {
+        display: flex !important;
+        overflow-y: auto;
+      }
+      .settings-mobile-backbar { display: none; }
     }
 
     /* jsgsMock 同款月历热力图（显示日期与当日题数） */
@@ -1630,25 +1716,20 @@
         </div>
       </div>
 
-      <!-- 学情考核主入口卡片（统一单科目 + 直接开始按钮） -->
-      <div class="hero-exam-card" id="homeMainCard" style="display:none;">
-        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
-          <div>
-            <div style="display:flex;align-items:center;gap:8px;">
-              <span style="font-size:18px;font-weight:900;color:var(--text-main);">学情考核</span>
-              <span class="tag-chip" id="homeRoundBadge">第 1 轮</span>
-            </div>
-            <div style="font-size:12px;color:var(--text-sub);margin-top:4px;" id="homeMainProgressDesc">本轮已练 0/0 人</div>
+      <!-- 学情考核主入口卡片（单行清爽布局 + 右侧继续练习） -->
+      <div class="hero-exam-card" id="homeMainCard" style="display:none;" onclick="startMainPractice(false)">
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:6px;">
+          <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+            <span style="font-size:17px;font-weight:900;color:var(--text-main);">学情考核</span>
+            <span class="tag-chip" id="homeRoundBadge">第 1 轮</span>
+            <span style="font-size:11.5px;font-weight:700;color:var(--primary);" id="homeMainRateBadge">待开始</span>
           </div>
-          <span class="sub-rate-badge" id="homeMainRateBadge">未练</span>
+          <div style="font-size:12px;color:var(--text-sub);" id="homeMainProgressDesc">本轮已练 0/0 人</div>
+          <div class="sub-progress-bar" style="height:6px;">
+            <div class="sub-progress-fill" id="homeMainProgressBar" style="width:0%;"></div>
+          </div>
         </div>
-        <div class="sub-progress-bar" style="height:7px;">
-          <div class="sub-progress-fill" id="homeMainProgressBar" style="width:0%;"></div>
-        </div>
-        <div style="display:flex;gap:8px;">
-          <button class="flat-btn primary" style="flex:1;padding:11px;font-size:14.5px;" onclick="startMainPractice(false)">开始练习</button>
-          <button class="flat-btn soft" style="padding:11px 14px;font-size:13px;" onclick="openPracticeSettings()">练习设置</button>
-        </div>
+        <button class="flat-btn primary sm" style="flex-shrink:0;padding:8px 14px;" onclick="event.stopPropagation();startMainPractice(false)">继续练习</button>
       </div>
 
       <!-- 首页快捷模块入口（随机练习 + 其他高频入口） -->
@@ -1778,7 +1859,7 @@
     </div>
 
     <!-- ==========================================
-         TAB 5: 设置（子菜单分组）
+         TAB 5: 设置（手机竖排二级页 / 电脑左栏右内容，直角无圆角）
          ========================================== -->
     <div class="view-content-pane" id="paneSettings">
       <div class="pane-section-header">
@@ -1786,15 +1867,46 @@
         <span class="tag-chip" id="settingsTopVersionTag">v0.0.2</span>
       </div>
 
-      <!-- 设置子菜单导航 -->
-      <div class="settings-subnav" id="settingsSubnav">
-        <button class="settings-subnav-btn active" data-sec="practice" onclick="switchSettingsSubTab('practice')">外观与练习</button>
-        <button class="settings-subnav-btn" data-sec="data" onclick="switchSettingsSubTab('data')">学生数据</button>
-        <button class="settings-subnav-btn" data-sec="backup" onclick="switchSettingsSubTab('backup')">缓存备份</button>
-        <button class="settings-subnav-btn" data-sec="system" onclick="switchSettingsSubTab('system')">更新重置</button>
-      </div>
+      <div class="settings-shell">
+        <!-- 竖排直角菜单列表（电脑端为左侧边栏，手机端为入口列表） -->
+        <div class="settings-menu-list" id="settingsSubnav">
+          <button class="settings-menu-item active" data-sec="practice" onclick="openSettingsSection('practice')">
+            <div>
+              <div class="settings-menu-item-title">外观与练习</div>
+              <div class="settings-menu-item-sub">主题、考核字段与偏好</div>
+            </div>
+            <svg class="svg-icon settings-menu-arrow" viewBox="0 0 24 24" style="width:16px;height:16px;color:var(--text-muted);"><use href="#icon-right"/></svg>
+          </button>
+          <button class="settings-menu-item" data-sec="data" onclick="openSettingsSection('data')">
+            <div>
+              <div class="settings-menu-item-title">学生数据</div>
+              <div class="settings-menu-item-sub">导入、纠错更新与清空</div>
+            </div>
+            <svg class="svg-icon settings-menu-arrow" viewBox="0 0 24 24" style="width:16px;height:16px;color:var(--text-muted);"><use href="#icon-right"/></svg>
+          </button>
+          <button class="settings-menu-item" data-sec="backup" onclick="openSettingsSection('backup')">
+            <div>
+              <div class="settings-menu-item-title">缓存备份</div>
+              <div class="settings-menu-item-sub">自动缓存、导出与恢复</div>
+            </div>
+            <svg class="svg-icon settings-menu-arrow" viewBox="0 0 24 24" style="width:16px;height:16px;color:var(--text-muted);"><use href="#icon-right"/></svg>
+          </button>
+          <button class="settings-menu-item" data-sec="system" onclick="openSettingsSection('system')">
+            <div>
+              <div class="settings-menu-item-title">更新与重置</div>
+              <div class="settings-menu-item-sub">自动更新、新一轮与清记录</div>
+            </div>
+            <svg class="svg-icon settings-menu-arrow" viewBox="0 0 24 24" style="width:16px;height:16px;color:var(--text-muted);"><use href="#icon-right"/></svg>
+          </button>
+        </div>
 
-      <div class="pane-body-pad">
+        <!-- 右侧内容区（手机端点击后打开，左上角返回） -->
+        <div class="settings-detail-col" id="settingsDetailCol">
+          <div class="settings-mobile-backbar">
+            <button class="settings-back-btn" onclick="closeSettingsDetail()">‹ 返回</button>
+            <span id="settingsDetailTitle" style="font-size:15px;font-weight:900;color:var(--text-main);">外观与练习</span>
+          </div>
+          <div class="pane-body-pad">
         <!-- 分组 1: 外观与练习 -->
         <div class="flat-card" data-settings-group="practice">
           <div class="card-title-row">
@@ -1924,6 +2036,8 @@
           </div>
           <div class="card-desc" style="margin-bottom:10px;">清空所有答题记录、错题本、艾宾浩斯队列、收藏夹、抽测历史与打卡记录（保留已导入的学生照片库）。</div>
           <button class="flat-btn danger" style="width:100%;" onclick="openClearDataModal()">清除本地所有学习记录</button>
+        </div>
+          </div>
         </div>
       </div>
     </div>

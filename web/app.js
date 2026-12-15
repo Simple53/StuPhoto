@@ -508,6 +508,13 @@
       document.getElementById(target[1])?.classList.add('active');
     }
 
+    const isSettings = tab === 'settings';
+    document.querySelector('.app-viewport')?.classList.toggle('wide-settings', isSettings);
+    document.getElementById('bottomTabbar')?.classList.toggle('wide-settings', isSettings);
+    if (isSettings) {
+      document.getElementById('paneSettings')?.classList.remove('mobile-detail-open');
+    }
+
     if (tab === 'home') renderHomePane();
     else if (tab === 'wrong') renderWrongPane();
     else if (tab === 'exam') renderExamPane();
@@ -1905,8 +1912,8 @@
       descEl.textContent = '错误率优先模式：按历史错误率与累计答错次数从高到低排序，优先攻克最容易记混的高频顽固学生。';
     } else {
       descEl.textContent = isFav
-        ? '普通收藏复习模式：按专业自选人数自由复习全部已收藏学生。'
-        : '普通错题复习模式：按专业自选人数自由复习全部累计错题学生。';
+        ? '普通收藏复习模式：自选人数自由复习全部已收藏学生。'
+        : '普通错题复习模式：自选人数自由复习全部累计错题学生。';
     }
 
     document.querySelectorAll('#wrongBatchPills .count-pill').forEach(btn => {
@@ -1946,57 +1953,44 @@
       return;
     }
 
-    // 按专业分组卡片
-    const majorMap = new Map();
-    pool.forEach(s => {
-      const m = s.major || '未分专业';
-      if (!majorMap.has(m)) majorMap.set(m, []);
-      majorMap.get(m).push(s);
-    });
+    // 统一汇总卡片（不再分学科/专业）
+    const planned = batchSize > 0 ? Math.min(batchSize, targetPool.length) : targetPool.length;
+    const hasSess = !!(allSess && allSess.ids && allSess.ids.length > 0);
 
-    container.innerHTML = Array.from(majorMap.entries()).map(([majorName, subList]) => {
-      const subDue = subList.filter(s => isStudentEbbinghausDue(s.studentId, kind)).length;
-      const subTarget = strategy === 'ebbinghaus' ? subDue : subList.length;
-      const planned = batchSize > 0 ? Math.min(batchSize, subTarget) : subTarget;
-      const sess = userStore.unfinishedSessions[sessPrefix + majorName];
-      const hasSess = !!(sess && sess.ids && sess.ids.length > 0);
+    let descHtml = '';
+    if (strategy === 'ebbinghaus') {
+      descHtml = `艾宾浩斯到期 <strong style="color:var(--primary);">${duePool.length}</strong> 人 · 累计 ${pool.length} 人`;
+    } else if (!isFav && strategy === 'errorRate') {
+      let multiWrong = 0, maxRate = 0;
+      pool.forEach(s => {
+        const m = getStudentErrorMetrics(s.studentId);
+        if (m.wrong >= 2) multiWrong++;
+        if (m.errorRate > maxRate) maxRate = m.errorRate;
+      });
+      descHtml = `累计错题 <strong style="color:var(--primary);">${pool.length}</strong> 人 · 反复错 ${multiWrong} 人 · 最高错误率 ${Math.round(maxRate * 100)}%`;
+    } else {
+      descHtml = `累计${isFav ? '收藏' : '错题'} <strong style="color:var(--primary);">${pool.length}</strong> 人 · 艾宾浩斯到期 ${duePool.length} 人`;
+    }
 
-      let descHtml = '';
-      if (strategy === 'ebbinghaus') {
-        descHtml = `艾宾浩斯到期 <strong style="color:var(--primary);">${subDue}</strong> 人 · 累计 ${subList.length} 人`;
-      } else if (!isFav && strategy === 'errorRate') {
-        let multiWrong = 0, maxRate = 0;
-        subList.forEach(s => {
-          const m = getStudentErrorMetrics(s.studentId);
-          if (m.wrong >= 2) multiWrong++;
-          if (m.errorRate > maxRate) maxRate = m.errorRate;
-        });
-        descHtml = `累计错题 <strong style="color:var(--primary);">${subList.length}</strong> 人 · 反复错 ${multiWrong} 人 · 最高错误率 ${Math.round(maxRate * 100)}%`;
-      } else {
-        descHtml = `累计${isFav ? '收藏' : '错题'} <strong style="color:var(--primary);">${subList.length}</strong> 人 · 艾宾浩斯到期 ${subDue} 人`;
-      }
+    const btnsHtml = targetPool.length === 0
+      ? `<span style="font-size:12px;color:var(--correct);font-weight:800;">今日已清</span>`
+      : hasSess
+        ? `<div style="display:flex;gap:6px;flex-shrink:0;">
+             <button class="flat-btn sm" onclick="startWrongOrFavDirect(true)">重练</button>
+             <button class="flat-btn primary sm" onclick="startWrongOrFavDirect(false)">继续</button>
+           </div>`
+        : `<button class="flat-btn primary sm" onclick="startWrongOrFavDirect(true)">练习 ${planned} 人</button>`;
 
-      const safeMajor = escapeHtml(majorName).replace(/'/g, "\\'");
-      const btnsHtml = subTarget === 0
-        ? `<span style="font-size:12px;color:var(--correct);font-weight:800;">今日已清</span>`
-        : hasSess
-          ? `<div style="display:flex;gap:6px;flex-shrink:0;">
-               <button class="flat-btn sm" onclick="startWrongOrFavByMajor('${safeMajor}', true)">重练</button>
-               <button class="flat-btn primary sm" onclick="startWrongOrFavByMajor('${safeMajor}', false)">继续</button>
-             </div>`
-          : `<button class="flat-btn primary sm" onclick="startWrongOrFavByMajor('${safeMajor}', true)">练习 ${planned} 人</button>`;
-
-      return `
-        <div class="wrong-subject-card">
-          <div style="min-width:0;flex:1;">
-            <div style="font-size:14.5px;font-weight:800;color:var(--text-main);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(majorName)}</div>
-            <div style="font-size:12px;color:var(--text-sub);margin-top:3px;">${descHtml}</div>
-            ${hasSess ? `<div style="font-size:11px;color:var(--primary);margin-top:3px;font-weight:700;">上次练到第 ${(sess.index || 0) + 1}/${sess.ids.length} 位</div>` : ''}
-          </div>
-          ${btnsHtml}
+    container.innerHTML = `
+      <div class="wrong-subject-card">
+        <div style="min-width:0;flex:1;">
+          <div style="font-size:15px;font-weight:900;color:var(--text-main);">学情考核 · ${isFav ? '我的收藏' : '全部错题'}</div>
+          <div style="font-size:12px;color:var(--text-sub);margin-top:4px;">${descHtml}</div>
+          ${hasSess ? `<div style="font-size:11.5px;color:var(--primary);margin-top:4px;font-weight:700;">上次练到第 ${(allSess.index || 0) + 1}/${allSess.ids.length} 位</div>` : ''}
         </div>
-      `;
-    }).join('');
+        ${btnsHtml}
+      </div>
+    `;
   }
 
   function startWrongOrFavDirect(forceRestart) {
@@ -2519,15 +2513,33 @@
   // ==========================================================
   // TAB 5: 设置、考核字段、数据包管理、缓存导入导出
   // ==========================================================
+  const SETTINGS_SECTION_TITLES = {
+    practice: '外观与练习',
+    data: '学生数据',
+    backup: '缓存备份',
+    system: '更新与重置'
+  };
+
   function switchSettingsSubTab(sec) {
     appConfig.settingsSubTab = sec || 'practice';
     saveConfig();
-    document.querySelectorAll('#settingsSubnav .settings-subnav-btn').forEach(btn => {
+    document.querySelectorAll('#settingsSubnav .settings-menu-item').forEach(btn => {
       btn.classList.toggle('active', btn.getAttribute('data-sec') === appConfig.settingsSubTab);
     });
     document.querySelectorAll('#paneSettings [data-settings-group]').forEach(card => {
       card.style.display = card.getAttribute('data-settings-group') === appConfig.settingsSubTab ? 'block' : 'none';
     });
+    const titleEl = document.getElementById('settingsDetailTitle');
+    if (titleEl) titleEl.textContent = SETTINGS_SECTION_TITLES[appConfig.settingsSubTab] || '设置';
+  }
+
+  function openSettingsSection(sec) {
+    switchSettingsSubTab(sec);
+    document.getElementById('paneSettings')?.classList.add('mobile-detail-open');
+  }
+
+  function closeSettingsDetail() {
+    document.getElementById('paneSettings')?.classList.remove('mobile-detail-open');
   }
 
   function toggleAutoCheckUpdate(val) {
@@ -3588,6 +3600,8 @@
     resetCalendarToThisMonth,
     selectCalendarDate,
     switchSettingsSubTab,
+    openSettingsSection,
+    closeSettingsDetail,
     toggleAutoCheckUpdate,
     toggleQuizField,
     resetDefaultQuizFields,
