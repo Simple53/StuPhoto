@@ -1,14 +1,15 @@
 {
-  "version": "0.0.1",
-  "versionCode": 1,
-  "title": "学情考核助手 (StuPhoto) v0.0.1 - 首个正式版本",
+  "version": "0.0.2",
+  "versionCode": 2,
+  "title": "学情考核助手 (StuPhoto) v0.0.2 - 学情考核重构、手写模式、一轮交卷与月历热力图",
   "releaseDate": "2026-12-15",
   "changelog": [
-    "支持纯本地离线导入学生照片数据包 (.json) 或 CSV + 多选照片/照片压缩包 (.zip)，浏览器本地解压并保存于本机 IndexedDB，零联网零隐私外泄",
-    "提供「背题模式」（看图逐项点击翻卡 + 艾宾浩斯记忆反馈）与「做题模式」（看图多题智能干扰项选择）双核心学习体验",
-    "完整内置错题本与收藏夹，支持普通复习、错误率优先与艾宾浩斯抗遗忘三种复习策略及按专业卡片断点续练",
-    "内置模拟抽测、分维度正确率统计、每日自动缓存保护、轻量级缓存导出/导入以及应用内更新检查"
+    "首页重构为「学情考核」主入口与直接开始按钮，精简随机练习等快捷模块，错题本保留专业分类",
+    "新增「手写模式」（看图手写姓名 + 离线拼音提示防生僻字 + 撤销/清空），支持背题自定义显示项目、随机乱序与相似模拟姓名干扰项",
+    "修复做题模式选答自动跳回顶部照片的问题并新增「反复强化」可选开关；支持做完一轮统一交卷与答题卡直接交卷（含漏答提醒）",
+    "统计页升级为 jsgsMock 同款月历热力图（显示日期与当日题数）与 10 人考核预估分数",
+    "设置页升级为子菜单分类并新增自动检查更新；支持任意导入列可选、重传数据包差异比对保护原始做题记录及实时自动保存断点"
   ],
-  "downloadUrl": "https://github.com/Simple53/StuPhoto/releases/download/v0.0.1/StuPhoto-v0.0.1.apk",
-  "acceleratedDownloadUrl": "https://gh-proxy.com/https://github.com/Simple53/StuPhoto/releases/download/v0.0.1/StuPhoto-v0.0.1.apk"
+  "downloadUrl": "https://github.com/Simple53/StuPhoto/releases/download/v0.0.2/StuPhoto-v0.0.2.apk",
+  "acceleratedDownloadUrl": "https://gh-proxy.com/https://github.com/Simple53/StuPhoto/releases/download/v0.0.2/StuPhoto-v0.0.2.apk"
 }

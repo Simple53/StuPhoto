@@ -56,7 +56,11 @@ FIELD_ALIASES: dict[str, list[str]] = {
 }
 
 REQUIRED_FIELDS = ["studentId", "name"]
-OPTIONAL_FIELDS = ["isKeyConcern", "isFinanciallyNeedy"]
+STANDARD_FIELDS = [
+    "studentId", "name", "gender", "major",
+    "nativePlace", "hukou", "isKeyConcern", "isFinanciallyNeedy",
+]
+OPTIONAL_FIELDS = ["gender", "major", "nativePlace", "hukou", "isKeyConcern", "isFinanciallyNeedy"]
 
 
 def normalize_header(raw: Any) -> str:
@@ -126,7 +130,7 @@ def normalize_province(val: Any) -> str:
     return s
 
 
-def read_table(path: Path) -> tuple[list[dict[str, str]], list[str]]:
+def read_table(path: Path) -> tuple[list[dict[str, Any]], list[str], list[dict[str, str]]]:
     """读取 Excel (.xlsx) 或 CSV (.csv)，返回 (学生记录列表, 检测到的字段名列表)"""
     suffix = path.suffix.lower()
     rows: list[list[Any]] = []
@@ -174,10 +178,22 @@ def read_table(path: Path) -> tuple[list[dict[str, str]], list[str]]:
         )
 
     present_fields = list(col_map.keys())
-    records: list[dict[str, str]] = []
+    # 自动保留表格中除标准列之外的任意额外自定义列（全部列均可选）
+    mapped_indices = set(col_map.values())
+    custom_cols: list[tuple[str, str, int]] = []
+    for idx, raw_h in enumerate(rows[header_row_idx]):
+        if idx in mapped_indices:
+            continue
+        label = str(raw_h or "").strip()
+        if not label:
+            continue
+        key = f"extra_{idx}"
+        custom_cols.append((key, label, idx))
+        present_fields.append(key)
+
+    records: list[dict[str, Any]] = []
     for raw_row in rows[header_row_idx + 1 :]:
-        def get_cell(field_name: str) -> str:
-            idx = col_map.get(field_name)
+        def get_cell_by_idx(idx: int | None) -> str:
             if idx is None or idx >= len(raw_row) or raw_row[idx] is None:
                 return ""
             val = raw_row[idx]
@@ -185,34 +201,32 @@ def read_table(path: Path) -> tuple[list[dict[str, str]], list[str]]:
                 return str(int(val))
             return str(val).strip()
 
+        def get_cell(field_name: str) -> str:
+            return get_cell_by_idx(col_map.get(field_name))
+
         sid = get_cell("studentId")
         name = get_cell("name")
         if not sid and not name:
             continue
 
-        rec: dict[str, str] = {
+        rec: dict[str, Any] = {
             "studentId": sid,
             "name": name,
-            "gender": get_cell("gender"),
-            "major": get_cell("major") or "未分专业",
-            "nativePlace": normalize_province(get_cell("nativePlace")),
-            "hukou": normalize_province(get_cell("hukou")),
+            "gender": get_cell("gender") if "gender" in col_map else "",
+            "major": (get_cell("major") or "未分专业") if "major" in col_map else "",
+            "nativePlace": normalize_province(get_cell("nativePlace")) if "nativePlace" in col_map else "",
+            "hukou": normalize_province(get_cell("hukou")) if "hukou" in col_map else "",
             "pinyin": name_to_pinyin(name),
+            "isKeyConcern": normalize_bool_cn(get_cell("isKeyConcern")) if "isKeyConcern" in col_map else "",
+            "isFinanciallyNeedy": normalize_bool_cn(get_cell("isFinanciallyNeedy")) if "isFinanciallyNeedy" in col_map else "",
         }
-        # 最后两个字段可选：若表头存在该列则归一化写入，不存在则留空字符串（前端自动识别为未提供）
-        if "isKeyConcern" in col_map:
-            rec["isKeyConcern"] = normalize_bool_cn(get_cell("isKeyConcern"))
-        else:
-            rec["isKeyConcern"] = ""
-
-        if "isFinanciallyNeedy" in col_map:
-            rec["isFinanciallyNeedy"] = normalize_bool_cn(get_cell("isFinanciallyNeedy"))
-        else:
-            rec["isFinanciallyNeedy"] = ""
+        for key, _label, cidx in custom_cols:
+            rec[key] = get_cell_by_idx(cidx)
 
         records.append(rec)
 
-    return records, present_fields
+    custom_field_defs = [{"key": k, "label": lbl} for k, lbl, _ in custom_cols]
+    return records, present_fields, custom_field_defs
 
 
 def scan_photos(photo_dir: Path) -> list[Path]:
@@ -481,8 +495,10 @@ def _build_real_pack_from_dir(
         raise FileNotFoundError(f"未找到照片文件夹：{photos_dir}")
 
     print(f"[1/4] 正在读取名单：{excel_path}")
-    students, present_fields = read_table(excel_path)
+    students, present_fields, custom_field_defs = read_table(excel_path)
     print(f"      共读取 {len(students)} 条记录，识别字段：{', '.join(present_fields)}")
+    if custom_field_defs:
+        print(f"      [自定义扩展列] {', '.join(c['label'] for c in custom_field_defs)}")
     for opt in OPTIONAL_FIELDS:
         if opt not in present_fields:
             print(f"      [提示] 可选字段 {opt} 未在表格中出现，已自动跳过。")
@@ -520,6 +536,7 @@ def _build_real_pack_from_dir(
         "generatedAt": datetime.now().isoformat(timespec="seconds"),
         "count": len(packed_students),
         "availableFields": present_fields,
+        "customFields": custom_field_defs,
         "students": packed_students,
     }
 

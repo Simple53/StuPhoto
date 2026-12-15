@@ -1,6 +1,6 @@
 [project]
 name = "stuphoto"
-version = "0.0.1"
+version = "0.0.2"
 description = "学情考核助手 (StuPhoto) - 纯本地离线学生照片与学情信息识记系统"
 readme = "README.md"
 requires-python = ">=3.10"

@@ -5,25 +5,27 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '0.0.1';
+  const APP_VERSION = '0.0.2';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const STORAGE_KEY_CONFIG = 'StuPhoto_config_v1';
   const STORAGE_KEY_USER = 'StuPhoto_userStore_v1';
+  const STORAGE_KEY_SESSION_DRAFT = 'StuPhoto_activeSessionDraft_v1';
+  const STORAGE_KEY_LAST_UPDATE_CHECK = 'StuPhoto_lastUpdateCheckAt';
   const IDB_NAME = 'StuPhotoDB';
   const IDB_VERSION = 1;
 
-  const ALL_FIELDS = [
+  const STANDARD_FIELDS = [
     { key: 'name', label: '姓名', defaultOn: true, optional: false, binary: false },
     { key: 'studentId', label: '学号', defaultOn: false, optional: false, binary: false },
-    { key: 'gender', label: '性别', defaultOn: false, optional: false, binary: true, choices: ['男', '女'] },
-    { key: 'major', label: '专业', defaultOn: true, optional: false, binary: false },
-    { key: 'nativePlace', label: '籍贯（省份）', defaultOn: true, optional: false, binary: false },
-    { key: 'hukou', label: '户口（省份）', defaultOn: true, optional: false, binary: false },
+    { key: 'gender', label: '性别', defaultOn: false, optional: true, binary: true, choices: ['男', '女'] },
+    { key: 'major', label: '专业', defaultOn: true, optional: true, binary: false },
+    { key: 'nativePlace', label: '籍贯（省份）', defaultOn: true, optional: true, binary: false },
+    { key: 'hukou', label: '户口（省份）', defaultOn: true, optional: true, binary: false },
     { key: 'isKeyConcern', label: '是否重点关注', defaultOn: true, optional: true, binary: true, choices: ['是', '否'] },
     { key: 'isFinanciallyNeedy', label: '是否困难生', defaultOn: true, optional: true, binary: true, choices: ['是', '否'] }
   ];
 
-  const DEFAULT_QUIZ_FIELDS = ALL_FIELDS.filter(f => f.defaultOn).map(f => f.key);
+  const DEFAULT_QUIZ_FIELDS = STANDARD_FIELDS.filter(f => f.defaultOn).map(f => f.key);
 
   const CHINA_PROVINCES = [
     '北京', '天津', '上海', '重庆',
@@ -44,14 +46,20 @@
     packName: '',
     importedAt: '',
     count: 0,
-    availableFields: []
+    availableFields: [],
+    customFields: []
   };
 
   let appConfig = {
     theme: 'light',
     preferredMode: 'quiz',       // 'quiz' | 'flash' | 'write'
     practiceBatch: 20,           // 首页每次练习人数（0=全部）
+    practiceOrder: 'random',     // 'random' | 'sequential'
+    quizSubmitMode: 'perItem',   // 'perItem' | 'round'
+    reinforceScroll: false,      // 反复强化：选答案后是否自动跳回顶部照片
+    useSimulatedNames: true,     // 加入相似模拟假姓名增加难度
     quizFields: [...DEFAULT_QUIZ_FIELDS],
+    flashFields: null,           // null = 全部可用字段；数组 = 用户自定义的背题显示字段
     autoSubmitQuiz: false,
     wrongReviewMode: 'normal',   // 'normal' | 'errorRate' | 'ebbinghaus'
     favReviewMode: 'normal',     // 'normal' | 'ebbinghaus'
@@ -59,7 +67,9 @@
     wrongBatchSize: 20,
     favBatchSize: 20,
     examCount: 20,
-    dailyAutoBackup: true
+    dailyAutoBackup: true,
+    autoCheckUpdate: true,
+    settingsSubTab: 'practice'
   };
 
   let userStore = createEmptyUserStore();
@@ -72,6 +82,12 @@
   let quickCsvFile = null;
   let quickPhotoFiles = [];
   let quickZipFiles = [];
+  let pendingPackImport = null;
+
+  // 月历热力图状态
+  let calendarViewYear = new Date().getFullYear();
+  let calendarViewMonth = new Date().getMonth(); // 0-11
+  let calendarSelectedDate = todayStr();
 
   // 当前练习/抽测会话态
   let activeSession = null;
@@ -91,7 +107,8 @@
       ebbinghausFav: {},         // sid -> { reviewCount, lastReviewAt }
       unfinishedSessions: {},    // sessKey -> { ids, index, studyMode }
       examHistory: [],           // [{ id, title, ts, total, correct, rate, durationSec, fieldRates, wrongIds }]
-      checkins: []               // ['YYYY-MM-DD', ...]
+      checkins: [],              // ['YYYY-MM-DD', ...]
+      dailyCounts: {}            // 'YYYY-MM-DD' -> number（当日识记/答题人次）
     };
   }
 
@@ -151,25 +168,48 @@
     if (el) el.classList.remove('active');
   }
 
+  function getAllFieldDefs() {
+    const extras = Array.isArray(packMeta.customFields)
+      ? packMeta.customFields.map(c => ({ key: c.key, label: c.label, defaultOn: false, optional: true, binary: false }))
+      : [];
+    return [...STANDARD_FIELDS, ...extras];
+  }
+
   function getFieldLabel(key) {
-    const f = ALL_FIELDS.find(x => x.key === key);
+    const f = getAllFieldDefs().find(x => x.key === key);
     return f ? f.label : key;
   }
 
   function hasFieldInBank(fieldKey) {
     if (!allStudents.length) return true;
     const metaFields = Array.isArray(packMeta.availableFields) ? packMeta.availableFields : [];
-    if (metaFields.length > 0 && ALL_FIELDS.find(f => f.key === fieldKey)?.optional) {
-      if (metaFields.includes(fieldKey)) return true;
+    if (metaFields.length > 0 && metaFields.includes(fieldKey)) {
+      if (allStudents.some(s => String(s[fieldKey] || '').trim() !== '')) return true;
     }
     return allStudents.some(s => String(s[fieldKey] || '').trim() !== '');
   }
 
   function getEffectiveQuizFields(student = null) {
+    const allDefs = getAllFieldDefs();
     let selected = Array.isArray(appConfig.quizFields) && appConfig.quizFields.length
       ? appConfig.quizFields
       : DEFAULT_QUIZ_FIELDS;
-    selected = selected.filter(k => ALL_FIELDS.some(f => f.key === k));
+    selected = selected.filter(k => allDefs.some(f => f.key === k));
+    if (student) {
+      selected = selected.filter(k => String(student[k] || '').trim() !== '');
+    } else if (allStudents.length > 0) {
+      selected = selected.filter(k => hasFieldInBank(k));
+    }
+    if (!selected.length) selected = ['name'];
+    return selected;
+  }
+
+  function getEffectiveFlashFields(student = null) {
+    const allDefs = getAllFieldDefs();
+    let selected = Array.isArray(appConfig.flashFields) && appConfig.flashFields.length
+      ? appConfig.flashFields
+      : allDefs.map(f => f.key);
+    selected = selected.filter(k => allDefs.some(f => f.key === k));
     if (student) {
       selected = selected.filter(k => String(student[k] || '').trim() !== '');
     } else if (allStudents.length > 0) {
@@ -435,10 +475,14 @@
     saveUserStore();
   }
 
-  function autoRecordTodayCheckin() {
+  function autoRecordTodayCheckin(incrementCount = 1) {
     const today = todayStr();
     if (!userStore.checkins.includes(today)) {
       userStore.checkins.push(today);
+    }
+    if (!userStore.dailyCounts) userStore.dailyCounts = {};
+    if (incrementCount > 0) {
+      userStore.dailyCounts[today] = (Number(userStore.dailyCounts[today]) || 0) + incrementCount;
     }
   }
 
@@ -483,8 +527,9 @@
   function renderHomePane() {
     const hasData = allStudents.length > 0;
     document.getElementById('homeEmptyGuide').style.display = hasData ? 'none' : 'flex';
-    document.getElementById('homeQuickDecks').style.display = hasData ? 'grid' : 'none';
-    document.getElementById('homeMajorHeader').style.display = hasData ? 'flex' : 'none';
+    document.getElementById('homeMainCard').style.display = hasData ? 'flex' : 'none';
+    document.getElementById('homeQuickHeader').style.display = hasData ? 'flex' : 'none';
+    document.getElementById('homeQuickModules').style.display = hasData ? 'grid' : 'none';
 
     // 打卡红点
     const checkedToday = userStore.checkins.includes(todayStr());
@@ -518,85 +563,58 @@
     document.getElementById('homeStatAccuracy').textContent = accText;
     document.getElementById('homeStatDue').textContent = String(wrongDue);
 
+    renderAutoSaveResumeBanner();
     updatePracticeSettingBar();
 
-    if (!hasData) {
-      document.getElementById('homeMajorList').innerHTML = '';
-      return;
-    }
+    if (!hasData) return;
 
-    // 快捷专场卡片
-    const quickWrap = document.getElementById('homeQuickDecks');
-    const keyList = allStudents.filter(s => s.isKeyConcern === '是');
-    const needyList = allStudents.filter(s => s.isFinanciallyNeedy === '是');
-    const decks = [
-      { title: '全部学生', sub: `${allStudents.length} 人`, filter: 'ALL' }
+    // 主入口卡片：「学情考核」
+    const pct = total ? Math.round((practicedIds.length / total) * 100) : 0;
+    document.getElementById('homeRoundBadge').textContent = `第 ${userStore.roundIndex || 1} 轮`;
+    document.getElementById('homeMainProgressDesc').textContent = `本轮已练 ${practicedIds.length}/${total} 人 · ${appConfig.practiceOrder === 'sequential' ? '顺序出题' : '随机乱序'}`;
+    document.getElementById('homeMainRateBadge').textContent = totalAtt > 0 ? `正确率 ${accText}` : '待开始';
+    document.getElementById('homeMainProgressBar').style.width = `${pct}%`;
+
+    // 快捷模块入口（随机练习 + 其他高频入口，去掉全部学生/随机20人/专业列表）
+    const tiles = [
+      {
+        title: '随机练习',
+        sub: `随机抽取 · ${MODE_NAMES[normalizeMode(appConfig.preferredMode)]}`,
+        action: "startMainPractice(true)"
+      },
+      {
+        title: '错题抗遗忘',
+        sub: wrongDue > 0 ? `今日到期 ${wrongDue} 人待巩固` : `累计错题 ${Object.keys(userStore.wrongSet || {}).length} 人`,
+        action: "switchBottomTab('wrong')"
+      },
+      {
+        title: '限时抽测',
+        sub: '100% 空白盲测 · 考完出分',
+        action: "switchBottomTab('exam')"
+      }
     ];
     if (hasFieldInBank('isKeyConcern')) {
-      decks.push({ title: '重点关注', sub: `${keyList.length} 人`, filter: 'KEY' });
+      const cnt = allStudents.filter(s => s.isKeyConcern === '是').length;
+      if (cnt > 0) tiles.push({ title: '重点关注专场', sub: `专项识记 · ${cnt} 人`, action: "startQuickDeck('KEY')" });
     }
     if (hasFieldInBank('isFinanciallyNeedy')) {
-      decks.push({ title: '困难生', sub: `${needyList.length} 人`, filter: 'NEEDY' });
+      const cnt = allStudents.filter(s => s.isFinanciallyNeedy === '是').length;
+      if (cnt > 0) tiles.push({ title: '困难生专场', sub: `专项识记 · ${cnt} 人`, action: "startQuickDeck('NEEDY')" });
     }
-    if (decks.length < 3) {
-      decks.push({ title: '随机20人', sub: '快速刷脸', filter: 'RAND20' });
+    if (tiles.length % 2 === 1) {
+      tiles.push({
+        title: '学情统计',
+        sub: '查看预估分与打卡热力图',
+        action: "switchBottomTab('stats')"
+      });
     }
-    quickWrap.style.gridTemplateColumns = `repeat(${decks.length}, 1fr)`;
-    quickWrap.innerHTML = decks.map(d => `
-      <div class="quick-deck-card" onclick="startQuickDeck('${d.filter}')">
-        <div class="quick-deck-title">${escapeHtml(d.title)}</div>
-        <div class="quick-deck-sub">${escapeHtml(d.sub)}</div>
+
+    document.getElementById('homeQuickModules').innerHTML = tiles.map(t => `
+      <div class="quick-action-tile" onclick="${t.action}">
+        <div class="quick-action-title">${escapeHtml(t.title)}</div>
+        <div class="quick-action-sub">${escapeHtml(t.sub)}</div>
       </div>
     `).join('');
-
-    // 按专业分组
-    const majorMap = new Map();
-    allStudents.forEach(s => {
-      const m = s.major || '未分专业';
-      if (!majorMap.has(m)) majorMap.set(m, []);
-      majorMap.get(m).push(s);
-    });
-
-    const majors = Array.from(majorMap.entries()).sort((a, b) => b[1].length - a[1].length);
-    document.getElementById('homeMajorCountText').textContent = `共 ${majors.length} 个专业`;
-
-    const listEl = document.getElementById('homeMajorList');
-    listEl.innerHTML = majors.map(([majorName, list], idx) => {
-      const doneCnt = list.filter(s => userStore.roundPracticed[s.studentId]).length;
-      const pct = list.length ? Math.round((doneCnt / list.length) * 100) : 0;
-      let att = 0, cor = 0;
-      list.forEach(s => {
-        const st = userStore.studentStats[s.studentId];
-        if (st) { att += st.attempts || 0; cor += st.correct || 0; }
-      });
-      const rate = att > 0 ? Math.round((cor / att) * 100) : 0;
-      const filledStars = att === 0 ? 0 : Math.min(5, Math.max(1, Math.round(rate / 20)));
-      const starsHtml = [0, 1, 2, 3, 4].map(i =>
-        `<svg class="star-dot ${i < filledStars ? 'filled' : ''}" viewBox="0 0 24 24"><use href="#icon-star-fill"/></svg>`
-      ).join('');
-
-      return `
-        <div class="subject-card" onclick="startMajorPractice('${escapeHtml(majorName).replace(/'/g, "\\'")}')">
-          <div class="sub-left">
-            <div class="sub-bullet-circle">${idx + 1}</div>
-            <div class="sub-info-col">
-              <div class="sub-name">${escapeHtml(majorName)}</div>
-              <div class="sub-meta-row">
-                <span class="stars-group">${starsHtml}</span>
-                <span>本轮 ${doneCnt}/${list.length} 人</span>
-              </div>
-              <div class="sub-progress-bar">
-                <div class="sub-progress-fill" style="width:${pct}%"></div>
-              </div>
-            </div>
-          </div>
-          <div class="sub-right-col">
-            <span class="sub-rate-badge">${att > 0 ? rate + '%' : '未练'}</span>
-            <svg class="svg-icon" viewBox="0 0 24 24" style="width:16px;height:16px;color:var(--text-muted);"><use href="#icon-right"/></svg>
-          </div>
-        </div>
-      `;
-    }).join('');
   }
 
   const MODE_NAMES = { quiz: '做题模式', flash: '背题模式', write: '手写模式' };
@@ -617,8 +635,10 @@
     bar.classList.toggle('show', visible);
     const batch = Number(appConfig.practiceBatch);
     const batchTxt = batch > 0 ? `每次 ${batch} 人` : '每次全部';
+    const orderTxt = appConfig.practiceOrder === 'sequential' ? '顺序' : '乱序';
+    const subTxt = appConfig.quizSubmitMode === 'round' ? '一轮交卷' : '逐人提交';
     document.getElementById('practiceSettingSummary').innerHTML =
-      `<strong>${MODE_NAMES[normalizeMode(appConfig.preferredMode)]}</strong> · ${batchTxt}<br>考核项 ${getEffectiveQuizFields().length} 项（第 ${userStore.roundIndex || 1} 轮）`;
+      `<strong>${MODE_NAMES[normalizeMode(appConfig.preferredMode)]}</strong> · ${batchTxt} · ${orderTxt}<br>考核 ${getEffectiveQuizFields().length} 项 · ${subTxt}`;
   }
 
   function renderPracticeSettingsModal() {
@@ -633,7 +653,89 @@
     });
     const inp = document.getElementById('practiceCustomBatch');
     if (inp) inp.value = [0, 10, 15, 20, 30, 50].includes(batch) ? '' : String(batch);
+
+    const isSeq = appConfig.practiceOrder === 'sequential';
+    document.getElementById('pOrderRandom')?.classList.toggle('active', !isSeq);
+    document.getElementById('pOrderSeq')?.classList.toggle('active', isSeq);
+
+    const isRound = appConfig.quizSubmitMode === 'round';
+    document.getElementById('pSubmitPer')?.classList.toggle('active', !isRound);
+    document.getElementById('pSubmitRound')?.classList.toggle('active', isRound);
+
+    const rein = document.getElementById('pToggleReinforce');
+    if (rein) rein.checked = !!appConfig.reinforceScroll;
+    const sim = document.getElementById('pToggleSimNames');
+    if (sim) sim.checked = appConfig.useSimulatedNames !== false;
+
     renderFieldCheckGrid('practiceFieldCheckGrid');
+    renderFlashFieldCheckGrid();
+  }
+
+  function setPracticeOrder(order) {
+    appConfig.practiceOrder = order === 'sequential' ? 'sequential' : 'random';
+    saveConfig();
+    renderPracticeSettingsModal();
+    updatePracticeSettingBar();
+    renderHomePane();
+  }
+
+  function setQuizSubmitMode(mode) {
+    appConfig.quizSubmitMode = mode === 'round' ? 'round' : 'perItem';
+    saveConfig();
+    renderPracticeSettingsModal();
+    updatePracticeSettingBar();
+  }
+
+  function toggleReinforceScroll(val) {
+    appConfig.reinforceScroll = !!val;
+    saveConfig();
+  }
+
+  function toggleSimNames(val) {
+    appConfig.useSimulatedNames = !!val;
+    saveConfig();
+  }
+
+  function renderFlashFieldCheckGrid() {
+    const grid = document.getElementById('flashFieldCheckGrid');
+    if (!grid) return;
+    const activeSet = new Set(getEffectiveFlashFields());
+    grid.innerHTML = getAllFieldDefs().map(f => {
+      const available = !allStudents.length || hasFieldInBank(f.key);
+      const checked = activeSet.has(f.key) && available;
+      return `
+        <label class="field-check-item ${checked ? 'checked' : ''} ${!available ? 'disabled' : ''}">
+          <input type="checkbox" ${checked ? 'checked' : ''} ${!available ? 'disabled' : ''} onchange="toggleFlashDisplayField('${f.key}', this.checked)">
+          <span>${escapeHtml(f.label)}${!available ? ' (无数据)' : ''}</span>
+        </label>
+      `;
+    }).join('');
+  }
+
+  function toggleFlashDisplayField(fieldKey, isChecked) {
+    let list = Array.isArray(appConfig.flashFields) && appConfig.flashFields.length
+      ? appConfig.flashFields.slice()
+      : getAllFieldDefs().filter(f => !allStudents.length || hasFieldInBank(f.key)).map(f => f.key);
+    if (isChecked) {
+      if (!list.includes(fieldKey)) list.push(fieldKey);
+    } else {
+      if (list.length <= 1) {
+        showToast('背题模式至少需保留 1 项显示内容');
+        renderFlashFieldCheckGrid();
+        return;
+      }
+      list = list.filter(k => k !== fieldKey);
+    }
+    appConfig.flashFields = list;
+    saveConfig();
+    renderFlashFieldCheckGrid();
+  }
+
+  function resetDefaultFlashFields() {
+    appConfig.flashFields = null;
+    saveConfig();
+    renderFlashFieldCheckGrid();
+    showToast('已恢复背题模式显示全部可用项目');
   }
 
   function openPracticeSettings() {
@@ -745,64 +847,209 @@
     });
   }
 
+  function orderStudentsForPractice(list, forceRandom = false) {
+    const useRandom = forceRandom || appConfig.practiceOrder !== 'sequential';
+    if (useRandom) {
+      const unpracticed = shuffle(list.filter(s => !userStore.roundPracticed[s.studentId]));
+      const practiced = shuffle(list.filter(s => !!userStore.roundPracticed[s.studentId]));
+      return forceRandom ? shuffle(list) : [...unpracticed, ...practiced];
+    }
+    return list.slice().sort((a, b) => {
+      const da = userStore.roundPracticed[a.studentId] ? 1 : 0;
+      const db = userStore.roundPracticed[b.studentId] ? 1 : 0;
+      if (da !== db) return da - db;
+      return String(a.studentId).localeCompare(String(b.studentId), 'zh-CN');
+    });
+  }
+
+  function startMainPractice(forceRandom = false) {
+    if (!allStudents.length) return showToast('请先导入学生数据包');
+    const ordered = orderStudentsForPractice(allStudents, forceRandom);
+    launchSession({
+      title: forceRandom ? '随机练习' : `学情考核 · 第 ${userStore.roundIndex || 1} 轮`,
+      ids: applyPracticeBatch(ordered.map(s => s.studentId)),
+      studyMode: appConfig.preferredMode,
+      isExam: false,
+      batchSubmit: appConfig.preferredMode === 'quiz' && appConfig.quizSubmitMode === 'round',
+      sessKey: null
+    });
+  }
+
   function startQuickDeck(filter) {
     if (!allStudents.length) return showToast('请先导入学生数据包');
     let list = [];
-    let title = '全部学生';
-    if (filter === 'ALL') {
-      list = allStudents;
-      title = '全部学生';
-    } else if (filter === 'KEY') {
+    let title = '学情考核';
+    if (filter === 'KEY') {
       list = allStudents.filter(s => s.isKeyConcern === '是');
       title = '重点关注学生';
     } else if (filter === 'NEEDY') {
       list = allStudents.filter(s => s.isFinanciallyNeedy === '是');
       title = '困难生专场';
-    } else if (filter === 'RAND20') {
-      list = shuffle(allStudents).slice(0, 20);
-      title = '随机20人速练';
+    } else {
+      list = allStudents;
+      title = '随机练习';
     }
     if (!list.length) return showToast('该分类下暂无学生');
-    // 未练过的优先排前面
-    const ordered = filter === 'RAND20'
-      ? list
-      : list.slice().sort((a, b) => {
-          const da = userStore.roundPracticed[a.studentId] ? 1 : 0;
-          const db = userStore.roundPracticed[b.studentId] ? 1 : 0;
-          return da - db;
-        });
+    const ordered = orderStudentsForPractice(list, filter !== 'KEY' && filter !== 'NEEDY');
     launchSession({
       title,
       ids: applyPracticeBatch(ordered.map(s => s.studentId)),
       studyMode: appConfig.preferredMode,
       isExam: false,
+      batchSubmit: appConfig.preferredMode === 'quiz' && appConfig.quizSubmitMode === 'round',
       sessKey: null
     });
   }
 
-  function startMajorPractice(majorName) {
-    const list = allStudents.filter(s => (s.major || '未分专业') === majorName);
-    if (!list.length) return showToast('该专业暂无学生');
-    const ordered = list.slice().sort((a, b) => {
-      const da = userStore.roundPracticed[a.studentId] ? 1 : 0;
-      const db = userStore.roundPracticed[b.studentId] ? 1 : 0;
-      return da - db;
-    });
-    launchSession({
-      title: majorName,
-      ids: applyPracticeBatch(ordered.map(s => s.studentId)),
-      studyMode: appConfig.preferredMode,
-      isExam: false,
-      sessKey: null
-    });
+  // 自动保存未完成会话草稿
+  function saveAutoSessionDraft() {
+    if (!activeSession || !activeSession.ids || !activeSession.ids.length) return;
+    try {
+      const compactStates = {};
+      Object.entries(activeSession.itemStates || {}).forEach(([sid, st]) => {
+        compactStates[sid] = {
+          revealed: st.revealed || {},
+          questions: st.questions || [],
+          selected: st.selected || {},
+          submitted: !!st.submitted,
+          isAllCorrect: st.isAllCorrect,
+          ebRated: st.ebRated,
+          hw: st.hw ? { strokes: [], revealed: !!st.hw.revealed, hinted: !!st.hw.hinted, rated: st.hw.rated } : undefined
+        };
+      });
+      const draft = {
+        savedAt: Date.now(),
+        title: activeSession.title,
+        ids: activeSession.ids,
+        index: activeSession.index,
+        studyMode: activeSession.studyMode,
+        isExam: !!activeSession.isExam,
+        batchSubmit: !!activeSession.batchSubmit,
+        sessKey: activeSession.sessKey || null,
+        reviewKind: activeSession.reviewKind || null,
+        elapsedSec: activeSession.elapsedSec || 0,
+        itemStates: compactStates
+      };
+      localStorage.setItem(STORAGE_KEY_SESSION_DRAFT, JSON.stringify(draft));
+    } catch (e) {}
+  }
+
+  function clearAutoSessionDraft() {
+    try { localStorage.removeItem(STORAGE_KEY_SESSION_DRAFT); } catch (e) {}
+  }
+
+  function readAutoSessionDraft() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_SESSION_DRAFT);
+      if (!raw) return null;
+      const d = JSON.parse(raw);
+      if (!d || !Array.isArray(d.ids) || !d.ids.length) return null;
+      const validIds = d.ids.filter(id => studentById.has(id));
+      if (!validIds.length) return null;
+      d.ids = validIds;
+      return d;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function renderAutoSaveResumeBanner() {
+    const el = document.getElementById('homeResumeSessionNotice');
+    const txt = document.getElementById('homeResumeSessionText');
+    if (!el || !txt) return;
+    const draft = readAutoSessionDraft();
+    if (!draft) {
+      el.style.display = 'none';
+      return;
+    }
+    txt.textContent = `自动保存：「${draft.title}」第 ${(draft.index || 0) + 1}/${draft.ids.length} 位`;
+    el.style.display = 'flex';
+  }
+
+  function resumeAutoSavedSession() {
+    const draft = readAutoSessionDraft();
+    if (!draft) return showToast('未找到可恢复的练习进度');
+    activeSession = {
+      title: draft.title,
+      ids: draft.ids,
+      index: Math.max(0, Math.min(draft.ids.length - 1, draft.index || 0)),
+      studyMode: draft.studyMode || 'quiz',
+      isExam: !!draft.isExam,
+      batchSubmit: !!draft.batchSubmit,
+      sessKey: draft.sessKey || null,
+      reviewKind: draft.reviewKind || null,
+      startedAt: Date.now() - (draft.elapsedSec || 0) * 1000,
+      elapsedSec: draft.elapsedSec || 0,
+      itemStates: draft.itemStates || {}
+    };
+    document.getElementById('quizView').classList.add('active');
+    document.getElementById('btnToggleQuizModeInView').style.display = activeSession.isExam ? 'none' : 'inline-flex';
+    startQuizTimer();
+    renderCurrentQuizItem(false);
+    showToast('已恢复上次自动保存的练习进度');
+  }
+
+  function discardAutoSavedSession() {
+    clearAutoSessionDraft();
+    renderAutoSaveResumeBanner();
+    showToast('已丢弃上次未完成的练习草稿');
   }
 
   // ==========================================================
   // 练习 / 背题 / 抽测工作台核心引擎
   // ==========================================================
+  const SIMILAR_CHAR_POOL_MALE = ['辰', '晨', '宇', '轩', '远', '泽', '然', '浩', '明', '景', '瑞', '博', '阳', '航', '哲', '彦', '铭', '逸', '川', '林', '霖', '杰', '俊', '涛', '辉'];
+  const SIMILAR_CHAR_POOL_FEMALE = ['清', '晴', '婉', '晚', '语', '雨', '宁', '安', '溪', '汐', '秋', '初', '瑶', '涵', '悦', '怡', '婷', '琳', '敏', '静', '雅', '雯', '嘉', '欣', '琪'];
+  const SIMILAR_SURNAME_MAP = {
+    '林': ['李', '刘', '陆'], '李': ['林', '黎', '刘'], '王': ['汪', '黄', '吴'], '张': ['章', '赵', '郑'],
+    '陈': ['程', '沈', '成'], '程': ['陈', '成', '郑'], '周': ['朱', '邹', '赵'], '苏': ['徐', '孙', '舒'],
+    '许': ['徐', '薛', '胡'], '徐': ['许', '苏', '余'], '顾': ['郭', '高', '胡'], '沈': ['陈', '孙', '宋'],
+    '唐': ['汤', '陶', '谭'], '陆': ['卢', '鲁', '吕'], '叶': ['严', '杨', '余'], '江': ['姜', '蒋', '汪'],
+    '姜': ['江', '蒋', '张'], '韩': ['何', '胡', '黄'], '温': ['文', '闻', '魏'], '秦': ['钱', '齐', '祁'],
+    '白': ['柏', '包', '毕'], '谢': ['薛', '夏', '肖'], '宋': ['孙', '沈', '苏'], '夏': ['谢', '肖', '向'],
+    '傅': ['付', '方', '冯'], '宁': ['倪', '聂', '牛'], '裴': ['彭', '潘', '庞'], '喻': ['余', '于', '俞']
+  };
+
+  function generateSimilarFakeNames(student, existingNamesSet, needCount = 1) {
+    const realName = String(student.name || '').trim();
+    if (realName.length < 2) return [];
+    const surname = realName[0];
+    const given = realName.slice(1);
+    const charPool = student.gender === '女' ? SIMILAR_CHAR_POOL_FEMALE : SIMILAR_CHAR_POOL_MALE;
+    const altSurnames = SIMILAR_SURNAME_MAP[surname] || ['张', '王', '李', '陈', '刘'];
+    const candidates = [];
+
+    // 策略 1：同姓，替换最后一个字（最像真实混淆项，如 林星辰 -> 林星晨）
+    shuffle(charPool).slice(0, 6).forEach(ch => {
+      if (given.length === 2 && ch !== given[1]) {
+        candidates.push(surname + given[0] + ch);
+        candidates.push(surname + ch + given[1]);
+      } else if (given.length === 1 && ch !== given[0]) {
+        candidates.push(surname + ch);
+      }
+    });
+    // 策略 2：同姓，双字名倒序（如 林星辰 -> 林辰星）
+    if (given.length === 2 && given[0] !== given[1]) {
+      candidates.push(surname + given[1] + given[0]);
+    }
+    // 策略 3：形近/音近姓氏 + 相同名字（如 林星辰 -> 李星辰）
+    altSurnames.forEach(s => candidates.push(s + given));
+
+    const picked = [];
+    for (const c of shuffle(candidates)) {
+      if (c && c !== realName && !existingNamesSet.has(c) && !picked.includes(c)) {
+        picked.push(c);
+        if (picked.length >= needCount) break;
+      }
+    }
+    return picked;
+  }
+
   function generateQuizQuestionsForStudent(student, fields) {
+    const allDefs = getAllFieldDefs();
+    const allRealNames = new Set(allStudents.map(s => s.name).filter(Boolean));
     return fields.map(fieldKey => {
-      const fMeta = ALL_FIELDS.find(x => x.key === fieldKey);
+      const fMeta = allDefs.find(x => x.key === fieldKey);
       const correctVal = String(student[fieldKey] || '').trim();
       let options = [];
 
@@ -812,8 +1059,18 @@
         const sameGenderMajor = allStudents.filter(s => s.studentId !== student.studentId && s.name && s.name !== correctVal && s.gender === student.gender && s.major === student.major).map(s => s.name);
         const sameGender = allStudents.filter(s => s.studentId !== student.studentId && s.name && s.name !== correctVal && s.gender === student.gender).map(s => s.name);
         const others = allStudents.filter(s => s.studentId !== student.studentId && s.name && s.name !== correctVal).map(s => s.name);
-        const pool = Array.from(new Set([...shuffle(sameGenderMajor), ...shuffle(sameGender), ...shuffle(others)]));
-        options = shuffle([correctVal, ...pool.slice(0, 3)]);
+        const realPool = Array.from(new Set([...shuffle(sameGenderMajor), ...shuffle(sameGender), ...shuffle(others)]));
+
+        let distractors = [];
+        if (appConfig.useSimulatedNames !== false) {
+          // 随机掺入 1~2 个高相似度模拟假名字，不全部都是假名
+          const fakeCount = realPool.length >= 2 ? (Math.random() < 0.55 ? 1 : 2) : Math.max(1, 3 - realPool.length);
+          const fakes = generateSimilarFakeNames(student, allRealNames, fakeCount);
+          distractors = [...fakes, ...realPool.slice(0, Math.max(0, 3 - fakes.length))];
+        } else {
+          distractors = realPool.slice(0, 3);
+        }
+        options = shuffle([correctVal, ...Array.from(new Set(distractors)).slice(0, 3)]);
       } else if (fieldKey === 'studentId') {
         const sameMajor = allStudents.filter(s => s.studentId !== student.studentId && s.major === student.major).map(s => s.studentId);
         const others = allStudents.filter(s => s.studentId !== student.studentId).map(s => s.studentId);
@@ -831,6 +1088,10 @@
         const fallbackProvs = CHINA_PROVINCES.filter(p => p !== correctVal && !bankProvs.includes(p));
         const pool = [...shuffle(bankProvs), ...shuffle(fallbackProvs)].slice(0, 3);
         options = shuffle([correctVal, ...pool]);
+      } else {
+        // 任意自定义扩展列：从同库该列其他不重复值中抽取干扰项
+        const vals = Array.from(new Set(allStudents.map(s => String(s[fieldKey] || '').trim()).filter(v => v && v !== correctVal)));
+        options = shuffle([correctVal, ...shuffle(vals).slice(0, 3)]);
       }
 
       return {
@@ -852,7 +1113,11 @@
     return `${sid}_${salt}`;
   }
 
-  function launchSession({ title, ids, studyMode, isExam, sessKey, startIndex = 0, reviewKind = null }) {
+  function isDeferredSubmitSession() {
+    return !!(activeSession && (activeSession.isExam || (activeSession.studyMode === 'quiz' && activeSession.batchSubmit)));
+  }
+
+  function launchSession({ title, ids, studyMode, isExam, batchSubmit = false, sessKey, startIndex = 0, reviewKind = null }) {
     const validIds = ids.filter(id => studentById.has(id));
     if (!validIds.length) return showToast('没有可练习的学生记录');
 
@@ -862,18 +1127,19 @@
       index: Math.max(0, Math.min(validIds.length - 1, startIndex)),
       studyMode: isExam ? 'quiz' : (studyMode || 'quiz'),
       isExam: !!isExam,
+      batchSubmit: !!(isExam || batchSubmit),
       sessKey: sessKey || null,
       reviewKind: reviewKind || null,
       startedAt: Date.now(),
       elapsedSec: 0,
-      // 每位学生的会话作答态：sid -> { revealed: Set, questions: [], selected: {}, submitted: bool, isAllCorrect: bool, ebRated: str }
       itemStates: {}
     };
 
     document.getElementById('quizView').classList.add('active');
     document.getElementById('btnToggleQuizModeInView').style.display = isExam ? 'none' : 'inline-flex';
     startQuizTimer();
-    renderCurrentQuizItem();
+    renderCurrentQuizItem(false);
+    saveAutoSessionDraft();
   }
 
   function getOrCreateItemState(sid) {
@@ -903,15 +1169,22 @@
     }, 1000);
   }
 
-  function exitQuizToHome() {
+  function exitQuizToHome(clearDraft = false) {
     clearInterval(quizTimerHandle);
-    if (activeSession && activeSession.sessKey && !activeSession.isExam) {
-      userStore.unfinishedSessions[activeSession.sessKey] = {
-        ids: activeSession.ids,
-        index: activeSession.index,
-        studyMode: activeSession.studyMode
-      };
-      saveUserStore();
+    if (activeSession) {
+      if (clearDraft) {
+        clearAutoSessionDraft();
+      } else {
+        saveAutoSessionDraft();
+      }
+      if (activeSession.sessKey && !activeSession.isExam) {
+        userStore.unfinishedSessions[activeSession.sessKey] = {
+          ids: activeSession.ids,
+          index: activeSession.index,
+          studyMode: activeSession.studyMode
+        };
+        saveUserStore();
+      }
     }
     activeSession = null;
     document.getElementById('quizView').classList.remove('active');
@@ -951,15 +1224,19 @@
     if (useEl) useEl.setAttribute('href', isFav ? '#icon-star-fill' : '#icon-star');
   }
 
-  function renderCurrentQuizItem() {
+  function renderCurrentQuizItem(preserveScroll = false) {
     if (!activeSession) return;
     const sid = activeSession.ids[activeSession.index];
     const student = studentById.get(sid);
     if (!student) return;
 
+    const body = document.getElementById('quizScrollBody');
+    const prevScrollTop = body ? body.scrollTop : 0;
+
     const st = getOrCreateItemState(sid);
     const total = activeSession.ids.length;
     const idx = activeSession.index;
+    const deferred = isDeferredSubmitSession();
 
     document.getElementById('quizProgressBadge').textContent = `${idx + 1}/${total}`;
     document.getElementById('quizModeToggleLabel').textContent = { quiz: '切背题', flash: '切手写', write: '切做题' }[activeSession.studyMode] || '切模式';
@@ -967,7 +1244,7 @@
 
     const nextBtn = document.getElementById('quizNextBtn');
     const bottomHint = document.getElementById('quizBottomHint');
-    if (activeSession.isExam && idx === total - 1) {
+    if (deferred && idx === total - 1) {
       nextBtn.textContent = '交卷评分';
     } else if (idx === total - 1) {
       nextBtn.textContent = '完成本组';
@@ -976,8 +1253,6 @@
     }
     bottomHint.textContent = activeSession.title;
 
-    // 渲染主体
-    const body = document.getElementById('quizScrollBody');
     const photoHtml = student.photo
       ? `<img src="${student.photo}" alt="学生照片" onclick="openPhotoZoom('${escapeHtml(sid)}')">`
       : `<div class="student-photo-placeholder">暂无照片<br>（学号：${escapeHtml(student.studentId)}）</div>`;
@@ -986,11 +1261,17 @@
       ? `<span class="tag-chip danger">错题 · 错${userStore.wrongSet[sid].wrongCount}次</span>`
       : '';
 
+    const modeHintText = activeSession.studyMode === 'flash'
+      ? '背题模式 · 点击下方遮罩翻看信息'
+      : (activeSession.studyMode === 'write'
+        ? '手写模式 · 看照片手写姓名'
+        : (deferred ? '一轮统一交卷 · 完成本轮后统一批改' : '做题模式 · 根据照片选出正确信息'));
+
     let contentHtml = `
       <div class="student-photo-stage">
         <div class="student-photo-frame">${photoHtml}</div>
         <div class="photo-hint-bar">
-          <span>${activeSession.studyMode === 'flash' ? '背题模式 · 点击下方遮罩翻看信息' : (activeSession.studyMode === 'write' ? '手写模式 · 看照片手写姓名' : (activeSession.isExam ? '空白抽测 · 请完成下方全部题目' : '做题模式 · 根据照片选出正确信息'))}</span>
+          <span>${modeHintText}</span>
           ${wrongBadge}
         </div>
       </div>
@@ -1005,10 +1286,15 @@
     }
 
     body.innerHTML = contentHtml;
-    body.scrollTop = 0;
+    if (preserveScroll) {
+      body.scrollTop = prevScrollTop;
+    } else {
+      body.scrollTop = 0;
+    }
     if (activeSession.studyMode === 'write') initHandwriteCanvas();
 
-    // 实时保存断点
+    // 实时自动保存进度草稿与复习断点
+    saveAutoSessionDraft();
     if (activeSession.sessKey && !activeSession.isExam) {
       userStore.unfinishedSessions[activeSession.sessKey] = {
         ids: activeSession.ids,
@@ -1020,10 +1306,8 @@
   }
 
   function renderFlashcardBody(student, st) {
-    const visibleFields = ALL_FIELDS.filter(f => {
-      if (!f.optional) return true;
-      return String(student[f.key] || '').trim() !== '';
-    });
+    const allowedKeys = new Set(getEffectiveFlashFields(student));
+    const visibleFields = getAllFieldDefs().filter(f => allowedKeys.has(f.key));
 
     const rowsHtml = visibleFields.map(f => {
       const val = String(student[f.key] || '').trim() || '未填写';
@@ -1068,15 +1352,15 @@
     const sid = activeSession.ids[activeSession.index];
     const st = getOrCreateItemState(sid);
     st.revealed[fieldKey] = !st.revealed[fieldKey];
-    renderCurrentQuizItem();
+    renderCurrentQuizItem(true);
   }
 
   function setAllFlashFields(show) {
     if (!activeSession) return;
     const sid = activeSession.ids[activeSession.index];
     const st = getOrCreateItemState(sid);
-    ALL_FIELDS.forEach(f => { st.revealed[f.key] = !!show; });
-    renderCurrentQuizItem();
+    getAllFieldDefs().forEach(f => { st.revealed[f.key] = !!show; });
+    renderCurrentQuizItem(true);
   }
 
   function rateFlashMemory(level) {
@@ -1259,11 +1543,12 @@
 
   function renderQuizQuestionsBody(student, st) {
     const letters = ['A', 'B', 'C', 'D'];
+    const deferred = isDeferredSubmitSession();
     const qsHtml = st.questions.map((q, qIdx) => {
       const picked = st.selected[q.fieldKey];
       let cardCls = '';
       let statusTag = '';
-      if (st.submitted && !activeSession.isExam) {
+      if (st.submitted && !deferred) {
         const ok = picked === q.correctVal;
         cardCls = ok ? 'is-correct' : 'is-wrong';
         statusTag = ok
@@ -1273,7 +1558,7 @@
 
       const optsHtml = q.options.map((opt, oIdx) => {
         let btnCls = '';
-        if (st.submitted && !activeSession.isExam) {
+        if (st.submitted && !deferred) {
           if (opt === q.correctVal) btnCls = 'correct';
           else if (opt === picked && opt !== q.correctVal) btnCls = 'wrong';
         } else if (picked === opt) {
@@ -1303,7 +1588,7 @@
     const totalSubQ = st.questions.length;
 
     let actionArea = '';
-    if (!activeSession.isExam) {
+    if (!deferred) {
       if (!st.submitted) {
         actionArea = `
           <button class="flat-btn primary" style="width:100%;margin-top:14px;" onclick="submitCurrentQuizItem()">
@@ -1319,7 +1604,7 @@
     } else {
       actionArea = `
         <div style="margin-top:12px;font-size:12px;color:var(--text-sub);text-align:center;">
-          本位学生已选 ${answeredCount}/${totalSubQ} 项（抽测模式交卷后统一评分）
+          本位学生已选 ${answeredCount}/${totalSubQ} 项（本轮交卷后统一批改，可随时在右上角答题卡直接交卷）
         </div>
       `;
     }
@@ -1328,8 +1613,8 @@
   }
 
   function renderFullProfileCard(student) {
-    const kvs = ALL_FIELDS
-      .filter(f => !f.optional || String(student[f.key] || '').trim() !== '')
+    const kvs = getAllFieldDefs()
+      .filter(f => String(student[f.key] || '').trim() !== '')
       .map(f => `
         <div>
           <span class="profile-kv-label">${escapeHtml(f.label)}：</span>
@@ -1348,21 +1633,27 @@
     if (!activeSession) return;
     const sid = activeSession.ids[activeSession.index];
     const st = getOrCreateItemState(sid);
-    if (st.submitted && !activeSession.isExam) return;
+    const deferred = isDeferredSubmitSession();
+    if (st.submitted && !deferred) return;
     st.selected[fieldKey] = value;
 
-    if (!activeSession.isExam && appConfig.autoSubmitQuiz) {
+    if (!deferred && appConfig.autoSubmitQuiz) {
       const allPicked = st.questions.every(q => st.selected[q.fieldKey] !== undefined);
       if (allPicked) {
         submitCurrentQuizItem();
         return;
       }
     }
-    renderCurrentQuizItem();
+    // 默认保持滚动位置不跳回顶部；开启「反复强化」时平滑滚回顶部对照照片
+    renderCurrentQuizItem(true);
+    if (appConfig.reinforceScroll) {
+      const body = document.getElementById('quizScrollBody');
+      if (body) body.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }
 
   function submitCurrentQuizItem() {
-    if (!activeSession || activeSession.isExam) return;
+    if (!activeSession || isDeferredSubmitSession()) return;
     const sid = activeSession.ids[activeSession.index];
     const st = getOrCreateItemState(sid);
     if (st.submitted) return;
@@ -1383,7 +1674,7 @@
     st.submitted = true;
     st.isAllCorrect = allOk;
     recordStudentOutcome(sid, allOk, fieldResults, activeSession.reviewKind || 'quiz');
-    renderCurrentQuizItem();
+    renderCurrentQuizItem(true);
   }
 
   function navigateQuiz(delta) {
@@ -1395,7 +1686,30 @@
       return;
     }
     activeSession.index = nextIdx;
-    renderCurrentQuizItem();
+    renderCurrentQuizItem(false);
+  }
+
+  function countUnansweredInSession() {
+    if (!activeSession) return { unansweredStudents: 0, partialStudents: 0 };
+    let unansweredStudents = 0;
+    let partialStudents = 0;
+    activeSession.ids.forEach(sid => {
+      const st = activeSession.itemStates[sid];
+      if (activeSession.studyMode === 'quiz') {
+        if (!st || !st.questions || !st.questions.length) {
+          unansweredStudents++;
+          return;
+        }
+        const picked = Object.keys(st.selected || {}).length;
+        if (picked === 0) unansweredStudents++;
+        else if (picked < st.questions.length) partialStudents++;
+      } else if (activeSession.studyMode === 'flash') {
+        if (!st || !st.ebRated) unansweredStudents++;
+      } else if (activeSession.studyMode === 'write') {
+        if (!st || !st.hw || !st.hw.rated) unansweredStudents++;
+      }
+    });
+    return { unansweredStudents, partialStudents };
   }
 
   function handleQuizNextAction() {
@@ -1403,11 +1717,16 @@
     const isLast = activeSession.index >= activeSession.ids.length - 1;
     if (!isLast) {
       activeSession.index += 1;
-      renderCurrentQuizItem();
+      renderCurrentQuizItem(false);
       return;
     }
-    if (activeSession.isExam) {
-      finishMockExam();
+    if (isDeferredSubmitSession()) {
+      const { unansweredStudents, partialStudents } = countUnansweredInSession();
+      const totalMissing = unansweredStudents + partialStudents;
+      if (totalMissing > 0) {
+        if (!confirm(`检测到还有 ${totalMissing} 位学生未作答或存在漏选题，确定现在交卷评分吗？`)) return;
+      }
+      finishBatchSession();
       return;
     }
     if (activeSession.sessKey) {
@@ -1415,7 +1734,7 @@
       saveUserStore();
     }
     showToast('本组练习已全部完成！');
-    exitQuizToHome();
+    exitQuizToHome(true);
   }
 
   function openPhotoZoom(sid) {
@@ -1427,14 +1746,15 @@
 
   function openSheetDrawer() {
     if (!activeSession) return;
+    const deferred = isDeferredSubmitSession();
     document.getElementById('sheetDrawerTitle').textContent = `学生题卡（共 ${activeSession.ids.length} 位）`;
     const grid = document.getElementById('sheetGridContainer');
     grid.innerHTML = activeSession.ids.map((sid, idx) => {
       const st = activeSession.itemStates[sid];
       let cls = '';
       if (idx === activeSession.index) cls = 'current';
-      else if (activeSession.isExam) {
-        const pickedAll = st && st.questions.every(q => st.selected[q.fieldKey] !== undefined);
+      else if (deferred) {
+        const pickedAll = st && st.questions && st.questions.every(q => st.selected[q.fieldKey] !== undefined);
         if (pickedAll) cls = 'done-ok';
       } else if (st && st.isAllCorrect === true) {
         cls = 'done-ok';
@@ -1443,7 +1763,44 @@
       }
       return `<div class="sheet-cell ${cls}" onclick="jumpToQuizIndex(${idx})">${idx + 1}</div>`;
     }).join('');
+
+    const { unansweredStudents, partialStudents } = countUnansweredInSession();
+    const totalMissing = unansweredStudents + partialStudents;
+    const hintEl = document.getElementById('sheetUnansweredHint');
+    if (hintEl) {
+      if (totalMissing > 0) {
+        hintEl.style.display = 'block';
+        hintEl.textContent = `提醒：当前还有 ${unansweredStudents} 位未答${partialStudents > 0 ? `、${partialStudents} 位漏答部分小题` : ''}。`;
+      } else {
+        hintEl.style.display = 'none';
+      }
+    }
+    const submitBtn = document.getElementById('btnSheetSubmitExam');
+    if (submitBtn) {
+      submitBtn.textContent = deferred ? '直接交卷评分' : '结束并交卷';
+    }
     openModal('sheetDrawerModal');
+  }
+
+  function submitFromSheetDrawer() {
+    if (!activeSession) return;
+    const { unansweredStudents, partialStudents } = countUnansweredInSession();
+    const totalMissing = unansweredStudents + partialStudents;
+    if (totalMissing > 0) {
+      const msg = `还有 ${unansweredStudents} 位学生未作答${partialStudents > 0 ? `、${partialStudents} 位存在漏选题` : ''}，确定直接交卷吗？`;
+      if (!confirm(msg)) return;
+    }
+    closeModal('sheetDrawerModal');
+    if (isDeferredSubmitSession()) {
+      finishBatchSession();
+    } else {
+      if (activeSession.sessKey) {
+        delete userStore.unfinishedSessions[activeSession.sessKey];
+        saveUserStore();
+      }
+      showToast('已结束本组练习并保存全部已作答记录');
+      exitQuizToHome(true);
+    }
   }
 
   function jumpToQuizIndex(idx) {
@@ -1685,27 +2042,22 @@
   }
 
   // ==========================================================
-  // TAB 3: 模拟抽测（100% 空白独立作答）
+  // TAB 3: 模拟抽测（100% 空白独立作答，不再分专业）
   // ==========================================================
   function renderExamPane() {
     const sel = document.getElementById('examScopeSelect');
     const prevVal = sel.value || 'ALL';
-    const majors = Array.from(new Set(allStudents.map(s => s.major || '未分专业'))).sort();
     const opts = [
-      `<option value="ALL">全部学生（${allStudents.length} 人）</option>`
+      `<option value="ALL">全部学生（随机抽测 · ${allStudents.length} 人）</option>`
     ];
     if (hasFieldInBank('isKeyConcern')) {
       const cnt = allStudents.filter(s => s.isKeyConcern === '是').length;
-      opts.push(`<option value="KEY">重点关注学生（${cnt} 人）</option>`);
+      if (cnt > 0) opts.push(`<option value="KEY">重点关注学生（${cnt} 人）</option>`);
     }
     if (hasFieldInBank('isFinanciallyNeedy')) {
       const cnt = allStudents.filter(s => s.isFinanciallyNeedy === '是').length;
-      opts.push(`<option value="NEEDY">困难生专场（${cnt} 人）</option>`);
+      if (cnt > 0) opts.push(`<option value="NEEDY">困难生专场（${cnt} 人）</option>`);
     }
-    majors.forEach(m => {
-      const cnt = allStudents.filter(s => (s.major || '未分专业') === m).length;
-      opts.push(`<option value="MAJOR:${escapeHtml(m)}">${escapeHtml(m)}（${cnt} 人）</option>`);
-    });
     sel.innerHTML = opts.join('');
     if (Array.from(sel.options).some(o => o.value === prevVal)) sel.value = prevVal;
 
@@ -1776,11 +2128,12 @@
     });
   }
 
-  function finishMockExam() {
-    if (!activeSession || !activeSession.isExam) return;
+  function finishBatchSession() {
+    if (!activeSession) return;
     const ids = activeSession.ids;
     const durationSec = activeSession.elapsedSec;
     const title = activeSession.title;
+    const isExam = !!activeSession.isExam;
 
     let fullCorrectCount = 0;
     const wrongIds = [];
@@ -1800,7 +2153,7 @@
       });
       if (allOk) fullCorrectCount++;
       else wrongIds.push(sid);
-      recordStudentOutcome(sid, allOk, fieldRes, 'exam');
+      recordStudentOutcome(sid, allOk, fieldRes, isExam ? 'exam' : 'quiz');
     });
 
     const rate = ids.length ? Math.round((fullCorrectCount / ids.length) * 100) : 0;
@@ -1809,23 +2162,30 @@
       fieldRates[k] = v.total ? Math.round((v.correct / v.total) * 100) : 0;
     });
 
-    const record = {
-      id: `exam_${Date.now()}`,
-      title,
-      ts: Date.now(),
-      total: ids.length,
-      correct: fullCorrectCount,
-      rate,
-      durationSec,
-      fieldRates,
-      wrongIds
-    };
-    userStore.examHistory.unshift(record);
-    if (userStore.examHistory.length > 50) userStore.examHistory.length = 50;
-    saveUserStore();
+    if (isExam) {
+      const record = {
+        id: `exam_${Date.now()}`,
+        title,
+        ts: Date.now(),
+        total: ids.length,
+        correct: fullCorrectCount,
+        rate,
+        durationSec,
+        fieldRates,
+        wrongIds
+      };
+      userStore.examHistory.unshift(record);
+      if (userStore.examHistory.length > 50) userStore.examHistory.length = 50;
+      saveUserStore();
+    }
 
     lastExamWrongIds = wrongIds;
     clearInterval(quizTimerHandle);
+    clearAutoSessionDraft();
+    if (activeSession.sessKey) {
+      delete userStore.unfinishedSessions[activeSession.sessKey];
+      saveUserStore();
+    }
     activeSession = null;
     document.getElementById('quizView').classList.remove('active');
 
@@ -1847,12 +2207,12 @@
         ${dimsHtml}
       </div>
       <div style="margin-top:10px;font-size:12px;color:var(--text-sub);">
-        ${wrongIds.length ? `本次答错 ${wrongIds.length} 名学生，已全部自动收录至错题本。` : '全部学生均一次答对，表现非常出色！'}
+        ${wrongIds.length ? `本轮答错 ${wrongIds.length} 名学生，已全部自动收录至错题本。` : '全部学生均一次答对，表现非常出色！'}
       </div>
     `;
     document.getElementById('btnExamReviewWrong').style.display = wrongIds.length ? 'inline-flex' : 'none';
     openModal('examResultModal');
-    renderExamPane();
+    switchBottomTab(currentBottomTab);
   }
 
   function reviewExamWrongs() {
@@ -1879,8 +2239,8 @@
     });
     const overallRate = totalAtt ? Math.round((totalCor / totalAtt) * 100) : 0;
 
-    // 分维度正确率
-    const fieldRows = ALL_FIELDS.filter(f => hasFieldInBank(f.key)).map(f => {
+    // 分维度正确率（支持任意已导入列）
+    const fieldRows = getAllFieldDefs().filter(f => hasFieldInBank(f.key)).map(f => {
       const ft = userStore.fieldTotals[f.key] || { attempts: 0, correct: 0 };
       const r = ft.attempts ? Math.round((ft.correct / ft.attempts) * 100) : 0;
       return `
@@ -1937,16 +2297,8 @@
         `).join('')
       : `<div style="text-align:center;padding:18px;font-size:12.5px;color:var(--text-muted);">暂无易错学生记录</div>`;
 
-    // 近 56 天打卡热力图
-    const checkinSet = new Set(userStore.checkins || []);
-    const cells = [];
-    const now = new Date();
-    for (let i = 55; i >= 0; i--) {
-      const d = new Date(now.getTime() - i * 86400 * 1000);
-      const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-      const active = checkinSet.has(ds);
-      cells.push(`<div class="heat-cell ${active ? 'l3' : ''}" title="${ds}${active ? ' 已打卡' : ''}"></div>`);
-    }
+    // jsgsMock 同款月历热力图（显示日期与当日题数）
+    const calendarHtml = buildMonthlyCalendarHeatmapHtml();
 
     body.innerHTML = `
       <div class="flat-card primary-outline">
@@ -1982,13 +2334,7 @@
         </div>
       </div>
 
-      <div class="flat-card">
-        <div class="card-title-row">
-          <div class="card-title">近 8 周学习打卡热力图</div>
-          <span style="font-size:11.5px;color:var(--primary);font-weight:700;">累计 ${(userStore.checkins || []).length} 天</span>
-        </div>
-        <div class="heatmap-grid">${cells.join('')}</div>
-      </div>
+      ${calendarHtml}
 
       <div class="flat-card">
         <div class="card-title-row">
@@ -2009,6 +2355,139 @@
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">${hardHtml}</div>
       </div>
     `;
+  }
+
+  function calcConsecutiveCheckinDays() {
+    const set = new Set(userStore.checkins || []);
+    let streak = 0;
+    const d = new Date();
+    for (let i = 0; i < 365; i++) {
+      const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+      if (set.has(ds)) {
+        streak++;
+        d.setDate(d.getDate() - 1);
+      } else if (i === 0) {
+        d.setDate(d.getDate() - 1);
+      } else {
+        break;
+      }
+    }
+    return streak;
+  }
+
+  function buildMonthlyCalendarHeatmapHtml() {
+    const year = calendarViewYear;
+    const month = calendarViewMonth;
+    const firstDay = new Date(year, month, 1);
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    // 周一为第一列（0~6）
+    const startOffset = (firstDay.getDay() + 6) % 7;
+    const checkinSet = new Set(userStore.checkins || []);
+    const countsMap = userStore.dailyCounts || {};
+    const today = todayStr();
+
+    let monthTotal = 0;
+    let monthActiveDays = 0;
+    const cells = [];
+    for (let i = 0; i < startOffset; i++) {
+      cells.push('<div class="calendar-day-cell empty"></div>');
+    }
+
+    for (let day = 1; day <= daysInMonth; day++) {
+      const ds = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+      const cnt = Number(countsMap[ds] || 0);
+      const isChecked = checkinSet.has(ds);
+      const effectiveCnt = cnt > 0 ? cnt : (isChecked ? 1 : 0);
+      if (cnt > 0) monthTotal += cnt;
+      if (effectiveCnt > 0) monthActiveDays++;
+
+      let lvl = 0;
+      if (cnt >= 50) lvl = 4;
+      else if (cnt >= 25) lvl = 3;
+      else if (cnt >= 10) lvl = 2;
+      else if (effectiveCnt > 0) lvl = 1;
+
+      const isToday = ds === today;
+      const isSel = ds === calendarSelectedDate;
+      const subText = cnt > 0 ? `${cnt}题` : (isChecked ? '打卡' : '');
+      cells.push(`
+        <div class="calendar-day-cell heatmap-${lvl} ${isToday ? 'is-today' : ''} ${isSel ? 'selected' : ''}" onclick="selectCalendarDate('${ds}')">
+          <span class="calendar-day-num">${day}</span>
+          <span class="calendar-day-cnt">${subText}</span>
+        </div>
+      `);
+    }
+
+    const selCnt = Number(countsMap[calendarSelectedDate] || 0);
+    const selChecked = checkinSet.has(calendarSelectedDate);
+    const detailHtml = calendarSelectedDate
+      ? `<div class="calendar-detail-banner">${escapeHtml(calendarSelectedDate)} · ${selChecked ? '已打卡' : '未打卡'} · 当日练习 ${selCnt} 题</div>`
+      : '';
+    const streak = calcConsecutiveCheckinDays();
+
+    return `
+      <div class="calendar-heatmap-card">
+        <div class="calendar-top-bar">
+          <div>
+            <div class="calendar-title-row">
+              <svg class="svg-icon" viewBox="0 0 24 24" style="width:17px;height:17px;color:var(--primary);"><use href="#icon-calendar"/></svg>
+              <span>学习打卡与做题热力图</span>
+            </div>
+            <div class="calendar-sub-summary">连续打卡 ${streak} 天 · 累计坚持 ${(userStore.checkins || []).length} 天</div>
+          </div>
+          <button class="flat-btn primary sm" onclick="handleDailyCheckin()">${checkinSet.has(today) ? '今日已打卡' : '立即打卡'}</button>
+        </div>
+
+        <div class="calendar-nav-bar">
+          <button class="calendar-nav-btn" onclick="changeCalendarMonth(-1)" title="上一月">‹</button>
+          <div class="calendar-month-display">
+            <span style="font-size:14px;font-weight:800;">${year} 年 ${month + 1} 月</span>
+            <button class="calendar-today-btn" onclick="resetCalendarToThisMonth()">本月</button>
+          </div>
+          <button class="calendar-nav-btn" onclick="changeCalendarMonth(1)" title="下一月">›</button>
+        </div>
+
+        <div class="calendar-week-row">
+          <span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span><span>日</span>
+        </div>
+
+        <div class="calendar-grid">${cells.join('')}</div>
+        ${detailHtml}
+
+        <div class="calendar-footer">
+          <div>本月累计练习 ${monthTotal} 题 · 活跃 ${monthActiveDays} 天</div>
+          <div class="calendar-legend">
+            <span>少</span>
+            <span class="legend-box level-0" title="0 题"></span>
+            <span class="legend-box level-1" title="1-9 题"></span>
+            <span class="legend-box level-2" title="10-24 题"></span>
+            <span class="legend-box level-3" title="25-49 题"></span>
+            <span class="legend-box level-4" title="50+ 题"></span>
+            <span>多</span>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  function changeCalendarMonth(delta) {
+    calendarViewMonth += delta;
+    if (calendarViewMonth < 0) { calendarViewMonth = 11; calendarViewYear -= 1; }
+    else if (calendarViewMonth > 11) { calendarViewMonth = 0; calendarViewYear += 1; }
+    renderStatsPane();
+  }
+
+  function resetCalendarToThisMonth() {
+    const now = new Date();
+    calendarViewYear = now.getFullYear();
+    calendarViewMonth = now.getMonth();
+    calendarSelectedDate = todayStr();
+    renderStatsPane();
+  }
+
+  function selectCalendarDate(ds) {
+    calendarSelectedDate = ds;
+    renderStatsPane();
   }
 
   function estimateExamScore() {
@@ -2040,8 +2519,26 @@
   // ==========================================================
   // TAB 5: 设置、考核字段、数据包管理、缓存导入导出
   // ==========================================================
+  function switchSettingsSubTab(sec) {
+    appConfig.settingsSubTab = sec || 'practice';
+    saveConfig();
+    document.querySelectorAll('#settingsSubnav .settings-subnav-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.getAttribute('data-sec') === appConfig.settingsSubTab);
+    });
+    document.querySelectorAll('#paneSettings [data-settings-group]').forEach(card => {
+      card.style.display = card.getAttribute('data-settings-group') === appConfig.settingsSubTab ? 'block' : 'none';
+    });
+  }
+
+  function toggleAutoCheckUpdate(val) {
+    appConfig.autoCheckUpdate = !!val;
+    saveConfig();
+    showToast(val ? '已开启启动自动检查更新' : '已关闭自动检查更新');
+  }
+
   function renderSettingsPane() {
     applyTheme(appConfig.theme);
+    switchSettingsSubTab(appConfig.settingsSubTab || 'practice');
     const ver = getEffectiveAppVersion();
     document.getElementById('settingsTopVersionTag').textContent = `v${ver}`;
     document.getElementById('appCurrentVersionBadge').textContent = `v${ver}`;
@@ -2062,6 +2559,8 @@
 
     document.getElementById('settingAutoSubmitQuiz').checked = !!appConfig.autoSubmitQuiz;
     document.getElementById('settingDailyAutoBackup').checked = appConfig.dailyAutoBackup !== false;
+    const autoUpdEl = document.getElementById('settingAutoCheckUpdate');
+    if (autoUpdEl) autoUpdEl.checked = appConfig.autoCheckUpdate !== false;
 
     // 数据包信息
     const packInfoEl = document.getElementById('settingsPackInfoText');
@@ -2078,13 +2577,13 @@
   function renderFieldCheckGrid(containerId) {
     const grid = document.getElementById(containerId);
     if (!grid) return;
-    grid.innerHTML = ALL_FIELDS.map(f => {
+    grid.innerHTML = getAllFieldDefs().map(f => {
       const available = !allStudents.length || hasFieldInBank(f.key);
       const checked = appConfig.quizFields.includes(f.key) && available;
       return `
         <label class="field-check-item ${checked ? 'checked' : ''} ${!available ? 'disabled' : ''}">
           <input type="checkbox" ${checked ? 'checked' : ''} ${!available ? 'disabled' : ''} onchange="toggleQuizField('${f.key}', this.checked)">
-          <span>${escapeHtml(f.label)}${f.optional ? (available ? ' (可选)' : ' (表无此列)') : ''}</span>
+          <span>${escapeHtml(f.label)}${!available ? ' (表无此列)' : ''}</span>
         </label>
       `;
     }).join('');
@@ -2122,9 +2621,94 @@
   // ==========================================================
   // 学生数据包导入（.json）与网页快捷导入（CSV + 多选照片）
   // ==========================================================
-  function getSelectedPackImportMode() {
-    const checked = document.querySelector('input[name="packImportMode"]:checked');
-    return checked ? checked.value : 'replace';
+  function computePackDiff(newStudents) {
+    const newMap = new Map(newStudents.map(s => [s.studentId, s]));
+    let added = 0, updatedPhoto = 0, changedInfo = 0;
+    const changedSamples = [];
+    const missingFromNew = [];
+
+    newStudents.forEach(ns => {
+      const old = studentById.get(ns.studentId);
+      if (!old) {
+        added++;
+      } else {
+        if (ns.photo && ns.photo !== old.photo) updatedPhoto++;
+        if (ns.name !== old.name || (ns.major && old.major && ns.major !== old.major)) {
+          changedInfo++;
+          if (changedSamples.length < 5) {
+            changedSamples.push(`${ns.studentId}：${old.name} → ${ns.name}`);
+          }
+        }
+      }
+    });
+
+    allStudents.forEach(old => {
+      if (!newMap.has(old.studentId)) {
+        const hasRec = !!(userStore.studentStats[old.studentId] || userStore.wrongSet[old.studentId] || userStore.favorites[old.studentId]);
+        missingFromNew.push({ studentId: old.studentId, name: old.name, hasRec });
+      }
+    });
+
+    return { added, updatedPhoto, changedInfo, changedSamples, missingFromNew };
+  }
+
+  async function finalizeStudentImport(normalized, metaInfo, mode) {
+    await idbSaveStudents(normalized, mode);
+    await reloadStudentsFromIdb();
+
+    const customFields = Array.isArray(metaInfo.customFields) ? metaInfo.customFields : (packMeta.customFields || []);
+    const allDefs = [...STANDARD_FIELDS, ...customFields];
+    const availableFields = Array.isArray(metaInfo.availableFields) && metaInfo.availableFields.length
+      ? metaInfo.availableFields
+      : allDefs.filter(f => allStudents.some(s => String(s[f.key] || '').trim() !== '')).map(f => f.key);
+
+    packMeta = {
+      packName: metaInfo.packName || '本地学生库',
+      importedAt: new Date().toLocaleString(),
+      count: allStudents.length,
+      availableFields,
+      customFields
+    };
+    await idbSetKv('packMeta', packMeta);
+
+    showToast(`导入完成（本机共 ${allStudents.length} 人，原始做题记录已完整保留）`, 3000);
+    renderHomePane();
+    if (currentBottomTab === 'settings') renderSettingsPane();
+  }
+
+  async function processStudentImportWithDiffCheck(normalized, metaInfo) {
+    if (!allStudents.length) {
+      await finalizeStudentImport(normalized, metaInfo, 'replace');
+      return;
+    }
+
+    const diff = computePackDiff(normalized);
+    const hasNotableDiff = diff.missingFromNew.length > 0 || diff.changedInfo > 0 || diff.added > 0 || diff.updatedPhoto > 0;
+    if (!hasNotableDiff) {
+      await finalizeStudentImport(normalized, metaInfo, 'merge');
+      return;
+    }
+
+    pendingPackImport = { normalized, metaInfo };
+    const missingWithRec = diff.missingFromNew.filter(x => x.hasRec).length;
+    const lines = [
+      `新数据包共 <strong>${normalized.length}</strong> 人，当前本机已有 <strong>${allStudents.length}</strong> 人。`,
+      `• 新增学生：<strong>${diff.added}</strong> 人`,
+      `• 照片更新/修复：<strong>${diff.updatedPhoto}</strong> 人`,
+      `• 姓名/专业信息变动：<strong>${diff.changedInfo}</strong> 人${diff.changedSamples.length ? `（${escapeHtml(diff.changedSamples.join('、'))}）` : ''}`,
+      `• 旧库有但新包未包含：<strong>${diff.missingFromNew.length}</strong> 人${missingWithRec > 0 ? `（其中 <strong style="color:var(--wrong);">${missingWithRec} 人已有做题记录</strong>）` : ''}`,
+      `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:var(--correct-bg);color:var(--correct);font-weight:700;">无论选择哪种方式，您的原始做题记录、错题本、收藏与打卡均会被 100% 保留，绝不覆盖！</div>`
+    ];
+    document.getElementById('packDiffSummaryBody').innerHTML = lines.join('<br>');
+    openModal('packDiffConfirmModal');
+  }
+
+  async function confirmPackImportAction(mode) {
+    closeModal('packDiffConfirmModal');
+    if (!pendingPackImport) return;
+    const { normalized, metaInfo } = pendingPackImport;
+    pendingPackImport = null;
+    await finalizeStudentImport(normalized, metaInfo, mode === 'replace' ? 'replace' : 'merge');
   }
 
   async function handleImportPackFile(event) {
@@ -2133,7 +2717,7 @@
     if (!file) return;
 
     try {
-      showToast('正在解析并写入本机 IndexedDB...');
+      showToast('正在解析数据包...');
       const text = await file.text();
       const parsed = JSON.parse(text);
       const list = Array.isArray(parsed) ? parsed : parsed.students;
@@ -2141,40 +2725,33 @@
         throw new Error('数据包中未包含有效的 students 学生数组');
       }
 
+      const customFields = Array.isArray(parsed.customFields) ? parsed.customFields : [];
       const normalized = list
         .filter(item => item && (item.studentId || item.name))
-        .map((item, idx) => ({
-          studentId: String(item.studentId || `STU_${idx + 1}`).trim(),
-          name: String(item.name || '').trim(),
-          gender: String(item.gender || '').trim(),
-          major: String(item.major || '未分专业').trim(),
-          nativePlace: String(item.nativePlace || '').trim(),
-          hukou: String(item.hukou || '').trim(),
-          pinyin: String(item.pinyin || '').trim(),
-          isKeyConcern: String(item.isKeyConcern || '').trim(),
-          isFinanciallyNeedy: String(item.isFinanciallyNeedy || '').trim(),
-          photo: String(item.photo || '').trim()
-        }));
+        .map((item, idx) => {
+          const rec = {
+            studentId: String(item.studentId || `STU_${idx + 1}`).trim(),
+            name: String(item.name || '').trim(),
+            gender: String(item.gender || '').trim(),
+            major: String(item.major || '').trim(),
+            nativePlace: String(item.nativePlace || '').trim(),
+            hukou: String(item.hukou || '').trim(),
+            pinyin: String(item.pinyin || '').trim(),
+            isKeyConcern: String(item.isKeyConcern || '').trim(),
+            isFinanciallyNeedy: String(item.isFinanciallyNeedy || '').trim(),
+            photo: String(item.photo || '').trim()
+          };
+          customFields.forEach(cf => {
+            rec[cf.key] = String(item[cf.key] || '').trim();
+          });
+          return rec;
+        });
 
-      const mode = getSelectedPackImportMode();
-      await idbSaveStudents(normalized, mode);
-      await reloadStudentsFromIdb();
-
-      const availableFields = Array.isArray(parsed.availableFields)
-        ? parsed.availableFields
-        : ALL_FIELDS.filter(f => allStudents.some(s => String(s[f.key] || '').trim() !== '')).map(f => f.key);
-
-      packMeta = {
+      await processStudentImportWithDiffCheck(normalized, {
         packName: parsed.packName || file.name.replace(/\.json$/i, ''),
-        importedAt: new Date().toLocaleString(),
-        count: allStudents.length,
-        availableFields
-      };
-      await idbSetKv('packMeta', packMeta);
-
-      showToast(`成功导入 ${normalized.length} 名学生（本机共 ${allStudents.length} 人）`, 2800);
-      renderHomePane();
-      if (currentBottomTab === 'settings') renderSettingsPane();
+        availableFields: parsed.availableFields,
+        customFields
+      });
     } catch (err) {
       showToast(`导入失败：${err.message || 'JSON 格式错误'}`, 3200);
     }
@@ -2401,17 +2978,29 @@
         return ['是', '1', 'true', 'yes', '重点', '困难', '√'].some(k => s.toLowerCase().includes(k)) && !s.startsWith('非') && !s.startsWith('否') ? '是' : '否';
       };
 
-      const students = rows.slice(1).map(r => ({
-        studentId: String(r[colMap.studentId] || '').trim(),
-        name: String(r[colMap.name] || '').trim(),
-        gender: colMap.gender !== undefined ? String(r[colMap.gender] || '').trim() : '',
-        major: colMap.major !== undefined ? (String(r[colMap.major] || '').trim() || '未分专业') : '未分专业',
-        nativePlace: colMap.nativePlace !== undefined ? String(r[colMap.nativePlace] || '').trim() : '',
-        hukou: colMap.hukou !== undefined ? String(r[colMap.hukou] || '').trim() : '',
-        isKeyConcern: colMap.isKeyConcern !== undefined ? normBool(r[colMap.isKeyConcern]) : '',
-        isFinanciallyNeedy: colMap.isFinanciallyNeedy !== undefined ? normBool(r[colMap.isFinanciallyNeedy]) : '',
-        photo: ''
-      })).filter(s => s.studentId && s.name);
+      const mappedSet = new Set(Object.values(colMap));
+      const customFields = [];
+      rows[0].forEach((rawH, idx) => {
+        if (mappedSet.has(idx)) return;
+        const lbl = String(rawH || '').trim();
+        if (lbl) customFields.push({ key: `extra_${idx}`, label: lbl, idx });
+      });
+
+      const students = rows.slice(1).map(r => {
+        const rec = {
+          studentId: String(r[colMap.studentId] || '').trim(),
+          name: String(r[colMap.name] || '').trim(),
+          gender: colMap.gender !== undefined ? String(r[colMap.gender] || '').trim() : '',
+          major: colMap.major !== undefined ? String(r[colMap.major] || '').trim() : '',
+          nativePlace: colMap.nativePlace !== undefined ? String(r[colMap.nativePlace] || '').trim() : '',
+          hukou: colMap.hukou !== undefined ? String(r[colMap.hukou] || '').trim() : '',
+          isKeyConcern: colMap.isKeyConcern !== undefined ? normBool(r[colMap.isKeyConcern]) : '',
+          isFinanciallyNeedy: colMap.isFinanciallyNeedy !== undefined ? normBool(r[colMap.isFinanciallyNeedy]) : '',
+          photo: ''
+        };
+        customFields.forEach(cf => { rec[cf.key] = String(r[cf.idx] || '').trim(); });
+        return rec;
+      }).filter(s => s.studentId && s.name);
 
       // 如选择了照片压缩包，先在浏览器本地解压出其中的图片
       let photoFileList = quickPhotoFiles.slice();
@@ -2443,20 +3032,12 @@
         }
       }
 
-      await idbSaveStudents(students, getSelectedPackImportMode());
-      await reloadStudentsFromIdb();
-      packMeta = {
-        packName: quickCsvFile.name.replace(/\.csv$/i, ''),
-        importedAt: new Date().toLocaleString(),
-        count: allStudents.length,
-        availableFields: Object.keys(colMap)
-      };
-      await idbSetKv('packMeta', packMeta);
-
       closeModal('quickImportModal');
-      showToast(`导入成功：${students.length} 人（匹配照片 ${matchedCnt} 张）`, 3000);
-      renderHomePane();
-      if (currentBottomTab === 'settings') renderSettingsPane();
+      await processStudentImportWithDiffCheck(students, {
+        packName: quickCsvFile.name.replace(/\.csv$/i, ''),
+        availableFields: [...Object.keys(colMap), ...customFields.map(c => c.key)],
+        customFields: customFields.map(c => ({ key: c.key, label: c.label }))
+      });
     } catch (err) {
       statusEl.textContent = `导入失败：${err.message}`;
     }
@@ -2932,6 +3513,17 @@
     renderHomePane();
     await checkDailyBackupRecoveryOnBoot();
 
+    // 启动时自动静默检查更新（默认开启，12 小时内不重复请求，绝不上传任何本地数据）
+    if (appConfig.autoCheckUpdate !== false && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') {
+      try {
+        const lastCheck = Number(localStorage.getItem(STORAGE_KEY_LAST_UPDATE_CHECK) || 0);
+        if (Date.now() - lastCheck > 12 * 3600 * 1000) {
+          localStorage.setItem(STORAGE_KEY_LAST_UPDATE_CHECK, String(Date.now()));
+          setTimeout(() => checkAppUpdate(false), 1800);
+        }
+      } catch (e) {}
+    }
+
     // 注册离线 Service Worker（仅 http/https 环境）
     if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1')) {
       navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -2952,14 +3544,22 @@
     setPreferredStudyMode,
     openPracticeSettings,
     setPracticeBatch,
+    setPracticeOrder,
+    setQuizSubmitMode,
+    toggleReinforceScroll,
+    toggleSimNames,
+    toggleFlashDisplayField,
+    resetDefaultFlashFields,
     refreshReviewRounds,
     undoHandwriteStroke,
     clearHandwrite,
     toggleHandwritePinyin,
     revealHandwriteAnswer,
     rateHandwrite,
+    startMainPractice,
     startQuickDeck,
-    startMajorPractice,
+    resumeAutoSavedSession,
+    discardAutoSavedSession,
     exitQuizToHome,
     toggleCurrentStudyMode,
     toggleFavoriteCurrent,
@@ -2972,6 +3572,7 @@
     handleQuizNextAction,
     openPhotoZoom,
     openSheetDrawer,
+    submitFromSheetDrawer,
     jumpToQuizIndex,
     switchWrongSubTab,
     setReviewStrategy,
@@ -2983,10 +3584,16 @@
     setExamCount,
     startMockExam,
     reviewExamWrongs,
+    changeCalendarMonth,
+    resetCalendarToThisMonth,
+    selectCalendarDate,
+    switchSettingsSubTab,
+    toggleAutoCheckUpdate,
     toggleQuizField,
     resetDefaultQuizFields,
     toggleAutoSubmitQuiz,
     handleImportPackFile,
+    confirmPackImportAction,
     confirmClearStudentBank,
     openQuickImportModal,
     onQuickCsvPicked,

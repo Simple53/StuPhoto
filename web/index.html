@@ -705,22 +705,246 @@
       accent-color: var(--primary);
     }
 
-    /* 热力图 */
-    .heatmap-grid {
+    /* 首页底部留白（给练习设置条让出空间） */
+    #paneHome { padding-bottom: 130px; }
+
+    /* 首页学情考核主卡与快捷模块 */
+    .hero-exam-card {
+      margin: 12px 20px 0;
+      padding: 16px;
+      border: 1.5px solid var(--primary-border);
+      border-radius: 14px;
+      background: var(--card-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .quick-action-grid {
       display: grid;
-      grid-template-columns: repeat(14, 1fr);
-      gap: 4px;
-      margin-top: 10px;
+      grid-template-columns: repeat(2, 1fr);
+      gap: 10px;
+      padding: 12px 20px 16px;
     }
-    .heat-cell {
-      aspect-ratio: 1;
+    .quick-action-tile {
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 12px;
+      background: var(--card-bg);
+      cursor: pointer;
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+    .quick-action-tile:active { border-color: var(--primary); background: var(--primary-light); }
+    .quick-action-title { font-size: 14px; font-weight: 800; color: var(--text-main); }
+    .quick-action-sub { font-size: 11.5px; color: var(--text-sub); line-height: 1.4; }
+
+    /* 设置页子菜单导航 */
+    .settings-subnav {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 6px;
+      padding: 10px 20px 2px;
+      background: var(--card-bg);
+    }
+    .settings-subnav-btn {
+      padding: 8px 4px;
+      border-radius: 9px;
+      border: 1.5px solid var(--border);
+      background: var(--bg);
+      color: var(--text-sub);
+      font-size: 12px;
+      font-weight: 800;
+      cursor: pointer;
+      font-family: inherit;
+      text-align: center;
+    }
+    .settings-subnav-btn.active {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+    }
+
+    /* jsgsMock 同款月历热力图（显示日期与当日题数） */
+    .calendar-heatmap-card {
+      border: 1.5px solid var(--border);
+      border-radius: 12px;
+      padding: 14px;
+      background: var(--card-bg);
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+    .calendar-top-bar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 8px;
+    }
+    .calendar-title-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 14.5px;
+      font-weight: 800;
+      color: var(--text-main);
+    }
+    .calendar-sub-summary {
+      font-size: 11.5px;
+      color: var(--text-sub);
+      margin-top: 2px;
+    }
+    .calendar-nav-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 4px 2px;
+    }
+    .calendar-nav-btn {
+      width: 28px;
+      height: 28px;
+      border-radius: 7px;
+      border: 1.5px solid var(--border);
+      background: var(--bg);
+      color: var(--text-main);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 800;
+    }
+    .calendar-month-display {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .calendar-today-btn {
+      border: 1px solid var(--primary-border);
+      background: var(--primary-light);
+      color: var(--primary);
+      font-size: 11px;
+      font-weight: 800;
+      padding: 2px 8px;
+      border-radius: 6px;
+      cursor: pointer;
+    }
+    .calendar-week-row {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      text-align: center;
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-muted);
+    }
+    .calendar-grid {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 5px;
+    }
+    .calendar-day-cell {
+      min-height: 44px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--bg);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 1px;
+      cursor: pointer;
+      position: relative;
+      padding: 3px 2px;
+    }
+    .calendar-day-cell.empty {
+      border-color: transparent;
+      background: transparent;
+      cursor: default;
+    }
+    .calendar-day-cell.is-today {
+      border: 1.5px solid var(--primary);
+    }
+    .calendar-day-cell.selected {
+      outline: 2px solid var(--primary);
+      outline-offset: -1px;
+    }
+    .calendar-day-num {
+      font-size: 12px;
+      font-weight: 800;
+      color: var(--text-main);
+      line-height: 1.1;
+    }
+    .calendar-day-cnt {
+      font-size: 9.5px;
+      font-weight: 700;
+      color: var(--text-sub);
+      line-height: 1.1;
+    }
+    .calendar-day-cell.heatmap-1 { background: #dbeafe; border-color: #bfdbfe; }
+    .calendar-day-cell.heatmap-2 { background: #93c5fd; border-color: #60a5fa; }
+    .calendar-day-cell.heatmap-3 { background: #3b82f6; border-color: #2563eb; }
+    .calendar-day-cell.heatmap-3 .calendar-day-num,
+    .calendar-day-cell.heatmap-3 .calendar-day-cnt { color: #ffffff; }
+    .calendar-day-cell.heatmap-4 { background: #1d4ed8; border-color: #1e40af; }
+    .calendar-day-cell.heatmap-4 .calendar-day-num,
+    .calendar-day-cell.heatmap-4 .calendar-day-cnt { color: #ffffff; }
+    body.theme-dark .calendar-day-cell.heatmap-1 { background: #1e3a8a; border-color: #1d4ed8; }
+    body.theme-dark .calendar-day-cell.heatmap-2 { background: #1d4ed8; border-color: #2563eb; }
+    .calendar-detail-banner {
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--primary-light);
+      border: 1px solid var(--primary-border);
+      color: var(--primary);
+      font-size: 12px;
+      font-weight: 700;
+    }
+    .calendar-footer {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      font-size: 11px;
+      color: var(--text-sub);
+      padding-top: 4px;
+      border-top: 1px solid var(--border);
+    }
+    .calendar-legend {
+      display: flex;
+      align-items: center;
+      gap: 3px;
+    }
+    .legend-box {
+      width: 11px;
+      height: 11px;
       border-radius: 3px;
-      background: var(--border);
+      display: inline-block;
+      border: 1px solid var(--border);
     }
-    .heat-cell.l1 { background: #bfdbfe; }
-    .heat-cell.l2 { background: #60a5fa; }
-    .heat-cell.l3 { background: #2563eb; }
-    .heat-cell.l4 { background: #1d4ed8; }
+    .legend-box.level-0 { background: var(--bg); }
+    .legend-box.level-1 { background: #dbeafe; }
+    .legend-box.level-2 { background: #93c5fd; }
+    .legend-box.level-3 { background: #3b82f6; }
+    .legend-box.level-4 { background: #1d4ed8; }
+
+    /* 开关列表行 */
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 8px 0;
+      border-top: 1px solid var(--border);
+      font-size: 12.5px;
+      font-weight: 700;
+      cursor: pointer;
+    }
+    .toggle-row input {
+      width: 17px;
+      height: 17px;
+      accent-color: var(--primary);
+      flex-shrink: 0;
+    }
 
     /* 底部 5 栏导航 */
     .practice-setting-bar {
@@ -1331,6 +1555,15 @@
         <span style="font-weight:800;white-space:nowrap;margin-left:8px;">立即更新 ›</span>
       </div>
 
+      <!-- 自动保存未完成练习恢复横幅 -->
+      <div id="homeResumeSessionNotice" style="display:none;margin:10px 20px 0;padding:10px 14px;background:var(--primary-light);border:1.5px solid var(--primary-border);border-radius:10px;font-size:12px;color:var(--primary);align-items:center;justify-content:space-between;gap:8px;">
+        <span id="homeResumeSessionText" style="line-height:1.5;flex:1;font-weight:700;">发现上次自动保存的未完成练习</span>
+        <div style="display:flex;gap:6px;flex-shrink:0;">
+          <button type="button" class="flat-btn primary sm" onclick="resumeAutoSavedSession()">继续练习</button>
+          <button type="button" class="flat-btn sm" onclick="discardAutoSavedSession()">放弃</button>
+        </div>
+      </div>
+
       <!-- 每日自动缓存异常恢复提示 -->
       <div id="homeDailyBackupRecoveryNotice" style="display:none;margin:10px 20px 0;padding:10px 14px;background:var(--warn-bg);border:1.5px solid var(--warn);border-radius:10px;font-size:12px;color:var(--warn);align-items:center;justify-content:space-between;gap:8px;">
         <span id="homeDailyBackupRecoveryText" style="line-height:1.5;flex:1;">检测到本地记录为空，发现每日自动缓存，可一键恢复。</span>
@@ -1397,15 +1630,33 @@
         </div>
       </div>
 
-      <!-- 快捷专场卡片 -->
-      <div class="quick-deck-row" id="homeQuickDecks" style="display:none;"></div>
-
-      <!-- 按专业分组练习列表 -->
-      <div class="section-divider-title" id="homeMajorHeader" style="display:none;">
-        <span>按专业分类识记</span>
-        <span style="font-size:11.5px;font-weight:600;color:var(--text-muted);" id="homeMajorCountText"></span>
+      <!-- 学情考核主入口卡片（统一单科目 + 直接开始按钮） -->
+      <div class="hero-exam-card" id="homeMainCard" style="display:none;">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:10px;">
+          <div>
+            <div style="display:flex;align-items:center;gap:8px;">
+              <span style="font-size:18px;font-weight:900;color:var(--text-main);">学情考核</span>
+              <span class="tag-chip" id="homeRoundBadge">第 1 轮</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-sub);margin-top:4px;" id="homeMainProgressDesc">本轮已练 0/0 人</div>
+          </div>
+          <span class="sub-rate-badge" id="homeMainRateBadge">未练</span>
+        </div>
+        <div class="sub-progress-bar" style="height:7px;">
+          <div class="sub-progress-fill" id="homeMainProgressBar" style="width:0%;"></div>
+        </div>
+        <div style="display:flex;gap:8px;">
+          <button class="flat-btn primary" style="flex:1;padding:11px;font-size:14.5px;" onclick="startMainPractice(false)">开始练习</button>
+          <button class="flat-btn soft" style="padding:11px 14px;font-size:13px;" onclick="openPracticeSettings()">练习设置</button>
+        </div>
       </div>
-      <div class="subject-list" id="homeMajorList"></div>
+
+      <!-- 首页快捷模块入口（随机练习 + 其他高频入口） -->
+      <div class="section-divider-title" id="homeQuickHeader" style="display:none;">
+        <span>快捷入口</span>
+        <span style="font-size:11.5px;color:var(--primary);cursor:pointer;font-weight:700;" onclick="openNewRoundModal()">开启新一轮 ›</span>
+      </div>
+      <div class="quick-action-grid" id="homeQuickModules" style="display:none;"></div>
     </div>
 
     <!-- ==========================================
@@ -1527,16 +1778,25 @@
     </div>
 
     <!-- ==========================================
-         TAB 5: 设置
+         TAB 5: 设置（子菜单分组）
          ========================================== -->
     <div class="view-content-pane" id="paneSettings">
       <div class="pane-section-header">
         <div class="pane-section-title">设置与数据管理</div>
-        <span class="tag-chip" id="settingsTopVersionTag">v0.0.1</span>
+        <span class="tag-chip" id="settingsTopVersionTag">v0.0.2</span>
       </div>
+
+      <!-- 设置子菜单导航 -->
+      <div class="settings-subnav" id="settingsSubnav">
+        <button class="settings-subnav-btn active" data-sec="practice" onclick="switchSettingsSubTab('practice')">外观与练习</button>
+        <button class="settings-subnav-btn" data-sec="data" onclick="switchSettingsSubTab('data')">学生数据</button>
+        <button class="settings-subnav-btn" data-sec="backup" onclick="switchSettingsSubTab('backup')">缓存备份</button>
+        <button class="settings-subnav-btn" data-sec="system" onclick="switchSettingsSubTab('system')">更新重置</button>
+      </div>
+
       <div class="pane-body-pad">
-        <!-- 1. 外观主题 -->
-        <div class="flat-card">
+        <!-- 分组 1: 外观与练习 -->
+        <div class="flat-card" data-settings-group="practice">
           <div class="card-title-row">
             <div class="card-title">界面外观主题</div>
           </div>
@@ -1547,35 +1807,28 @@
           </div>
         </div>
 
-        <!-- 2. 做题模式考核字段配置 -->
-        <div class="flat-card">
+        <div class="flat-card" data-settings-group="practice">
           <div class="card-title-row">
-            <div class="card-title">做题模式考核字段</div>
-            <button class="flat-btn sm" onclick="resetDefaultQuizFields()">恢复默认6项</button>
+            <div class="card-title">做题与背题偏好</div>
+            <button class="flat-btn sm soft" onclick="openPracticeSettings()">打开练习设置</button>
           </div>
-          <div class="card-desc">自由勾选每张照片下方需要出题的维度（默认考查核心 6 项；若导入表格未包含最后两项可选字段，将自动标记为未提供）。</div>
+          <div class="card-desc">自由勾选考核字段（支持所有已导入列）、配置背题显示项目、随机乱序、模拟相似姓名、反复强化与一轮统一交卷。</div>
           <div class="field-check-grid" id="settingsFieldCheckGrid"></div>
-          <label style="display:flex;align-items:center;justify-content:space-between;margin-top:12px;padding-top:10px;border-top:1px solid var(--border);font-size:12.5px;font-weight:700;cursor:pointer;">
-            <span>做题模式选完最后一项后自动提交批改</span>
-            <input type="checkbox" id="settingAutoSubmitQuiz" style="width:17px;height:17px;accent-color:var(--primary);" onchange="toggleAutoSubmitQuiz(this.checked)">
+          <label class="toggle-row" style="margin-top:10px;">
+            <span>做题模式选完最后一项后自动提交（逐人提交时生效）</span>
+            <input type="checkbox" id="settingAutoSubmitQuiz" onchange="toggleAutoSubmitQuiz(this.checked)">
           </label>
         </div>
 
-        <!-- 3. 本地学生数据包导入与管理 -->
-        <div class="flat-card primary-outline">
+        <!-- 分组 2: 学生数据 -->
+        <div class="flat-card primary-outline" data-settings-group="data">
           <div class="card-title-row">
             <div class="card-title">学生数据包管理（纯本地 IndexedDB）</div>
             <span class="tag-chip correct">零联网</span>
           </div>
           <div class="card-desc" id="settingsPackInfoText">当前未导入学生数据包。</div>
-
-          <div style="display:flex;align-items:center;gap:12px;margin-top:10px;font-size:12px;font-weight:700;">
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="radio" name="packImportMode" value="replace" checked style="accent-color:var(--primary);"> 覆盖当前库
-            </label>
-            <label style="display:flex;align-items:center;gap:5px;cursor:pointer;">
-              <input type="radio" name="packImportMode" value="merge" style="accent-color:var(--primary);"> 按学号增量合并
-            </label>
+          <div class="card-desc" style="margin-top:6px;color:var(--primary);font-weight:600;">
+            提示：修复错误照片后重新导入数据包时，系统会自动比对差异并弹窗提醒，绝不覆盖您的原始做题记录。
           </div>
 
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
@@ -1584,19 +1837,19 @@
               <span>导入数据包 (.json)</span>
               <input type="file" accept=".json,application/json" style="display:none;" onchange="handleImportPackFile(event)">
             </label>
-            <button class="flat-btn sm" onclick="openQuickImportModal()">CSV + 照片/压缩包快捷导入</button>
+            <button class="flat-btn sm" onclick="openQuickImportModal()">CSV + 照片快捷导入</button>
           </div>
           <div style="margin-top:8px;">
             <button class="flat-btn sm" style="width:100%;color:var(--wrong);border-color:#fecaca;" onclick="confirmClearStudentBank()">清空本机学生照片库</button>
           </div>
         </div>
 
-        <!-- 4. 学习记录缓存备份与恢复 -->
-        <div class="flat-card">
+        <!-- 分组 3: 缓存备份 -->
+        <div class="flat-card" data-settings-group="backup">
           <div class="card-title-row">
             <div class="card-title">学习记录缓存导出与导入</div>
           </div>
-          <div class="card-desc">导出文件仅包含按学号索引的答题记录、错题本、收藏、艾宾浩斯进度、抽测成绩与打卡记录（不含照片原图），轻量快捷，方便跨设备迁移与备份。</div>
+          <div class="card-desc">支持实时自动保存未完成练习断点 + 每日自动缓存保护；导出文件仅含按学号索引的学习记录（不含照片原图），轻量快捷。</div>
 
           <!-- 每日自动缓存保护 -->
           <div style="margin-top:12px;padding:12px;border-radius:10px;background:var(--bg);border:1.5px solid var(--primary-border);">
@@ -1627,16 +1880,20 @@
           </label>
         </div>
 
-        <!-- 5. 版本与应用内更新 -->
-        <div class="flat-card">
+        <!-- 分组 4: 更新与重置 -->
+        <div class="flat-card" data-settings-group="system">
           <div class="card-title-row">
             <div class="card-title" style="display:flex;align-items:center;gap:6px;">
               <svg class="svg-icon" viewBox="0 0 24 24" style="width:16px;height:16px;color:var(--primary);"><use href="#icon-refresh"/></svg>
               <span>版本与客户端更新</span>
             </div>
-            <span style="font-size:12px;font-weight:800;color:var(--primary);" id="appCurrentVersionBadge">v0.0.1</span>
+            <span style="font-size:12px;font-weight:800;color:var(--primary);" id="appCurrentVersionBadge">v0.0.2</span>
           </div>
-          <div id="appRuntimeEnvText" class="card-desc" style="margin-bottom:10px;">当前环境：检测中...</div>
+          <div id="appRuntimeEnvText" class="card-desc" style="margin-bottom:8px;">当前环境：检测中...</div>
+          <label class="toggle-row" style="margin-bottom:10px;">
+            <span>启动时自动检查新版本（单向拉取，绝不上传本地数据）</span>
+            <input type="checkbox" id="settingAutoCheckUpdate" checked onchange="toggleAutoCheckUpdate(this.checked)">
+          </label>
           <div style="display:flex;flex-direction:column;gap:8px;">
             <button class="flat-btn" style="width:100%;" onclick="checkAppUpdate(true)">立即检查最新版本</button>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
@@ -1651,8 +1908,7 @@
           </div>
         </div>
 
-        <!-- 6. 开启新一轮重刷 -->
-        <div class="flat-card primary-outline">
+        <div class="flat-card primary-outline" data-settings-group="system">
           <div class="card-title-row">
             <div class="card-title" style="color:var(--primary);">开启新一轮重刷</div>
             <span class="tag-chip">无损归档</span>
@@ -1661,8 +1917,7 @@
           <button class="flat-btn primary" style="width:100%;" onclick="openNewRoundModal()">开启新一轮练习</button>
         </div>
 
-        <!-- 7. 清除本地做题数据 -->
-        <div class="flat-card danger-outline">
+        <div class="flat-card danger-outline" data-settings-group="system">
           <div class="card-title-row">
             <div class="card-title" style="color:#dc2626;">清除本地学习记录</div>
             <span class="tag-chip danger">高风险操作</span>
@@ -1742,7 +1997,7 @@
     </nav>
   </div>
 
-  <!-- 练习设置弹窗（模式 / 每次人数 / 考核项 / 新一轮） -->
+  <!-- 练习设置弹窗（模式 / 人数 / 乱序 / 提交方式 / 反复强化 / 模拟姓名 / 考核项 / 背题显示项） -->
   <div class="modal-mask" id="practiceSettingsModal" onclick="if(event.target===this)closeModal('practiceSettingsModal')">
     <div class="modal-card">
       <div class="modal-header-row">
@@ -1770,12 +2025,45 @@
           <input type="number" min="1" max="999" id="practiceCustomBatch" class="custom-batch-input" placeholder="自定义" onchange="setPracticeBatch(this.value)">
         </div>
       </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:5px;">出题顺序</div>
+          <div class="seg-group" style="display:flex;">
+            <button class="seg-btn" style="flex:1;padding:5px 4px;" id="pOrderRandom" onclick="setPracticeOrder('random')">随机乱序</button>
+            <button class="seg-btn" style="flex:1;padding:5px 4px;" id="pOrderSeq" onclick="setPracticeOrder('sequential')">顺序</button>
+          </div>
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:5px;">做题提交方式</div>
+          <div class="seg-group" style="display:flex;">
+            <button class="seg-btn" style="flex:1;padding:5px 4px;" id="pSubmitPer" onclick="setQuizSubmitMode('perItem')">逐人提交</button>
+            <button class="seg-btn" style="flex:1;padding:5px 4px;" id="pSubmitRound" onclick="setQuizSubmitMode('round')">一轮交卷</button>
+          </div>
+        </div>
+      </div>
+      <div>
+        <label class="toggle-row">
+          <span>反复强化（选完选项自动跳回顶部对照照片）</span>
+          <input type="checkbox" id="pToggleReinforce" onchange="toggleReinforceScroll(this.checked)">
+        </label>
+        <label class="toggle-row">
+          <span>加入相似模拟姓名（随机掺入高相似假名增难）</span>
+          <input type="checkbox" id="pToggleSimNames" onchange="toggleSimNames(this.checked)">
+        </label>
+      </div>
       <div>
         <div style="display:flex;justify-content:space-between;align-items:center;">
           <div style="font-size:12px;font-weight:800;color:var(--text-sub);">做题模式考核项</div>
-          <button class="flat-btn sm" onclick="resetDefaultQuizFields()">恢复默认6项</button>
+          <button class="flat-btn sm" onclick="resetDefaultQuizFields()">恢复默认</button>
         </div>
         <div class="field-check-grid" id="practiceFieldCheckGrid"></div>
+      </div>
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);">背题模式显示项目</div>
+          <button class="flat-btn sm" onclick="resetDefaultFlashFields()">全选</button>
+        </div>
+        <div class="field-check-grid" id="flashFieldCheckGrid"></div>
       </div>
       <div style="display:flex;gap:8px;">
         <button class="flat-btn" style="flex:1;" onclick="closeModal('practiceSettingsModal');openNewRoundModal()">开启新一轮</button>
@@ -1792,7 +2080,7 @@
     </div>
   </div>
 
-  <!-- 题卡抽屉弹窗 -->
+  <!-- 题卡抽屉弹窗（支持直接交卷与漏答提醒） -->
   <div class="modal-mask" id="sheetDrawerModal" onclick="if(event.target===this)closeModal('sheetDrawerModal')">
     <div class="modal-card">
       <div class="modal-header-row">
@@ -1801,10 +2089,31 @@
       </div>
       <div style="display:flex;gap:12px;font-size:11.5px;color:var(--text-sub);">
         <span>蓝框：当前</span>
-        <span style="color:var(--correct);">绿底：全对/记得</span>
+        <span style="color:var(--correct);">绿底：已答/全对</span>
         <span style="color:var(--wrong);">红底：有错/忘记</span>
       </div>
       <div class="sheet-grid" id="sheetGridContainer"></div>
+      <div id="sheetUnansweredHint" style="font-size:12px;color:var(--warn);font-weight:700;display:none;"></div>
+      <div style="display:flex;gap:8px;margin-top:4px;">
+        <button class="flat-btn" style="flex:1;" onclick="closeModal('sheetDrawerModal')">继续作答</button>
+        <button class="flat-btn primary" style="flex:1.2;" id="btnSheetSubmitExam" onclick="submitFromSheetDrawer()">直接交卷</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 数据包重新导入差异确认弹窗（保护原始做题记录） -->
+  <div class="modal-mask" id="packDiffConfirmModal" onclick="if(event.target===this)closeModal('packDiffConfirmModal')">
+    <div class="modal-card">
+      <div class="modal-header-row">
+        <div class="modal-title" style="color:var(--primary);">检测到数据包差异提醒</div>
+        <button class="tool-icon-btn" onclick="closeModal('packDiffConfirmModal')"><svg class="svg-icon" viewBox="0 0 24 24"><use href="#icon-close"/></svg></button>
+      </div>
+      <div id="packDiffSummaryBody" class="card-desc" style="line-height:1.65;"></div>
+      <div style="display:flex;flex-direction:column;gap:8px;">
+        <button class="flat-btn primary" onclick="confirmPackImportAction('merge')">按学号合并更新（保留旧库独有学生与全部做题记录）</button>
+        <button class="flat-btn" onclick="confirmPackImportAction('replace')">替换为新名单（仅更新名单与照片，保留已有做题记录）</button>
+        <button class="flat-btn sm" onclick="closeModal('packDiffConfirmModal')">取消本次导入</button>
+      </div>
     </div>
   </div>
 
