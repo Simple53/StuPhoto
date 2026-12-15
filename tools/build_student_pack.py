@@ -29,6 +29,17 @@ from typing import Any
 
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
 
+
+def name_to_pinyin(name: str) -> str:
+    """生成带声调的姓名拼音（纯本地，供手写模式「提示拼音」使用，防生僻字）"""
+    try:
+        from pypinyin import Style, pinyin  # type: ignore
+
+        parts = pinyin(name, style=Style.TONE, heteronym=False)
+        return " ".join(p[0] for p in parts if p and p[0])
+    except Exception:
+        return ""
+
 # 字段表头别名映射（后两个字段为可选字段）
 FIELD_ALIASES: dict[str, list[str]] = {
     "studentId": ["学号", "学生学号", "编号", "id", "studentid", "student_id"],
@@ -183,6 +194,7 @@ def read_table(path: Path) -> tuple[list[dict[str, str]], list[str]]:
             "major": get_cell("major") or "未分专业",
             "nativePlace": normalize_province(get_cell("nativePlace")),
             "hukou": normalize_province(get_cell("hukou")),
+            "pinyin": name_to_pinyin(name),
         }
         # 最后两个字段可选：若表头存在该列则归一化写入，不存在则留空字符串（前端自动识别为未提供）
         if "isKeyConcern" in col_map:
@@ -360,6 +372,7 @@ def build_demo_pack(output_path: Path, include_optional: bool = True) -> None:
             "hukou": hukou_p,
             "isKeyConcern": ("是" if i % 6 == 0 else "否") if include_optional else "",
             "isFinanciallyNeedy": ("是" if i % 5 == 0 else "否") if include_optional else "",
+            "pinyin": name_to_pinyin(name),
             "photo": make_demo_avatar_svg(name, gender, i),
         }
         students.append(rec)

@@ -49,12 +49,13 @@
 
   let appConfig = {
     theme: 'light',
-    preferredMode: 'quiz',       // 'quiz' | 'flash'
+    preferredMode: 'quiz',       // 'quiz' | 'flash' | 'write'
+    practiceBatch: 20,           // 首页每次练习人数（0=全部）
     quizFields: [...DEFAULT_QUIZ_FIELDS],
     autoSubmitQuiz: false,
     wrongReviewMode: 'normal',   // 'normal' | 'errorRate' | 'ebbinghaus'
     favReviewMode: 'normal',     // 'normal' | 'ebbinghaus'
-    reviewStudyMode: 'quiz',     // 'quiz' | 'flash'
+    reviewStudyMode: 'quiz',     // 'quiz' | 'flash' | 'write'
     wrongBatchSize: 20,
     favBatchSize: 20,
     examCount: 20,
@@ -467,6 +468,7 @@
     else if (tab === 'exam') renderExamPane();
     else if (tab === 'stats') renderStatsPane();
     else if (tab === 'settings') renderSettingsPane();
+    updatePracticeSettingBar();
   }
 
   function jumpToFavTab() {
@@ -480,7 +482,6 @@
   function renderHomePane() {
     const hasData = allStudents.length > 0;
     document.getElementById('homeEmptyGuide').style.display = hasData ? 'none' : 'flex';
-    document.getElementById('homeModeBar').style.display = hasData ? 'flex' : 'none';
     document.getElementById('homeQuickDecks').style.display = hasData ? 'grid' : 'none';
     document.getElementById('homeMajorHeader').style.display = hasData ? 'flex' : 'none';
 
@@ -516,10 +517,7 @@
     document.getElementById('homeStatAccuracy').textContent = accText;
     document.getElementById('homeStatDue').textContent = String(wrongDue);
 
-    // 默认练习模式与考核字段数
-    document.getElementById('btnHomeModeQuiz').classList.toggle('active', appConfig.preferredMode === 'quiz');
-    document.getElementById('btnHomeModeFlash').classList.toggle('active', appConfig.preferredMode === 'flash');
-    document.getElementById('homeActiveFieldsCount').textContent = String(getEffectiveQuizFields().length);
+    updatePracticeSettingBar();
 
     if (!hasData) {
       document.getElementById('homeMajorList').innerHTML = '';
@@ -600,11 +598,79 @@
     }).join('');
   }
 
+  const MODE_NAMES = { quiz: '做题模式', flash: '背题模式', write: '手写模式' };
+  const MODE_DESCS = {
+    quiz: '看照片，按考核项逐题选择正确信息。',
+    flash: '看照片，点击遮罩逐项翻开信息，并做记忆自评。',
+    write: '看照片手写姓名，可提示拼音防生僻字，核对答案后自评对错。'
+  };
+
+  function normalizeMode(m) {
+    return (m === 'flash' || m === 'write') ? m : 'quiz';
+  }
+
+  function updatePracticeSettingBar() {
+    const bar = document.getElementById('practiceSettingBar');
+    if (!bar) return;
+    const visible = currentBottomTab === 'home' && allStudents.length > 0;
+    bar.classList.toggle('show', visible);
+    const batch = Number(appConfig.practiceBatch);
+    const batchTxt = batch > 0 ? `每次 ${batch} 人` : '每次全部';
+    document.getElementById('practiceSettingSummary').innerHTML =
+      `<strong>${MODE_NAMES[normalizeMode(appConfig.preferredMode)]}</strong> · ${batchTxt}<br>考核项 ${getEffectiveQuizFields().length} 项（第 ${userStore.roundIndex || 1} 轮）`;
+  }
+
+  function renderPracticeSettingsModal() {
+    const mode = normalizeMode(appConfig.preferredMode);
+    ['Quiz', 'Flash', 'Write'].forEach(k => {
+      document.getElementById('pmode' + k)?.classList.toggle('active', mode === k.toLowerCase());
+    });
+    document.getElementById('pmodeDesc').textContent = MODE_DESCS[mode];
+    const batch = Number(appConfig.practiceBatch);
+    document.querySelectorAll('#practiceBatchPills .count-pill').forEach(btn => {
+      btn.classList.toggle('active', Number(btn.getAttribute('data-batch')) === batch);
+    });
+    const inp = document.getElementById('practiceCustomBatch');
+    if (inp) inp.value = [0, 10, 15, 20, 30, 50].includes(batch) ? '' : String(batch);
+    renderFieldCheckGrid('practiceFieldCheckGrid');
+  }
+
+  function openPracticeSettings() {
+    renderPracticeSettingsModal();
+    openModal('practiceSettingsModal');
+  }
+
   function setPreferredStudyMode(mode) {
-    appConfig.preferredMode = mode === 'flash' ? 'flash' : 'quiz';
+    appConfig.preferredMode = normalizeMode(mode);
     saveConfig();
-    renderHomePane();
-    showToast(appConfig.preferredMode === 'flash' ? '已设为默认进入：背题模式' : '已设为默认进入：做题模式');
+    renderPracticeSettingsModal();
+    updatePracticeSettingBar();
+  }
+
+  function setPracticeBatch(val) {
+    const n = parseInt(val, 10);
+    if (isNaN(n) || n < 0) return;
+    appConfig.practiceBatch = n;
+    saveConfig();
+    renderPracticeSettingsModal();
+    updatePracticeSettingBar();
+  }
+
+  function applyPracticeBatch(ids) {
+    const n = Number(appConfig.practiceBatch);
+    return (n > 0 && ids.length > n) ? ids.slice(0, n) : ids;
+  }
+
+  // 刷新多轮复习：清除当前错题/收藏的断点，下次重新抽取名单
+  function refreshReviewRounds() {
+    const prefix = currentWrongSubTab === 'fav' ? 'fav_' : 'all_';
+    let n = 0;
+    Object.keys(userStore.unfinishedSessions).forEach(k => {
+      if (k.startsWith(prefix)) { delete userStore.unfinishedSessions[k]; n++; }
+    });
+    saveUserStore();
+    renderWrongPane();
+    showToast(n ? `已刷新：清除 ${n} 个复习断点，下轮将重新抽取` : '当前没有断点，已为最新一轮');
   }
 
   function handleDailyCheckin() {
@@ -706,7 +772,7 @@
         });
     launchSession({
       title,
-      ids: ordered.map(s => s.studentId),
+      ids: applyPracticeBatch(ordered.map(s => s.studentId)),
       studyMode: appConfig.preferredMode,
       isExam: false,
       sessKey: null
@@ -723,7 +789,7 @@
     });
     launchSession({
       title: majorName,
-      ids: ordered.map(s => s.studentId),
+      ids: applyPracticeBatch(ordered.map(s => s.studentId)),
       studyMode: appConfig.preferredMode,
       isExam: false,
       sessKey: null
@@ -853,9 +919,10 @@
 
   function toggleCurrentStudyMode() {
     if (!activeSession || activeSession.isExam) return;
-    activeSession.studyMode = activeSession.studyMode === 'quiz' ? 'flash' : 'quiz';
+    const order = ['quiz', 'flash', 'write'];
+    activeSession.studyMode = order[(order.indexOf(activeSession.studyMode) + 1) % order.length];
     renderCurrentQuizItem();
-    showToast(activeSession.studyMode === 'flash' ? '已切换为：背题模式' : '已切换为：做题模式');
+    showToast(`已切换为：${MODE_NAMES[activeSession.studyMode]}`);
   }
 
   function toggleFavoriteCurrent() {
@@ -894,7 +961,7 @@
     const idx = activeSession.index;
 
     document.getElementById('quizProgressBadge').textContent = `${idx + 1}/${total}`;
-    document.getElementById('quizModeToggleLabel').textContent = activeSession.studyMode === 'flash' ? '切做题' : '切背题';
+    document.getElementById('quizModeToggleLabel').textContent = { quiz: '切背题', flash: '切手写', write: '切做题' }[activeSession.studyMode] || '切模式';
     updateFavStarButton(sid);
 
     const nextBtn = document.getElementById('quizNextBtn');
@@ -922,7 +989,7 @@
       <div class="student-photo-stage">
         <div class="student-photo-frame">${photoHtml}</div>
         <div class="photo-hint-bar">
-          <span>${activeSession.studyMode === 'flash' ? '背题模式 · 点击下方遮罩翻看信息' : (activeSession.isExam ? '空白抽测 · 请完成下方全部题目' : '做题模式 · 根据照片选出正确信息')}</span>
+          <span>${activeSession.studyMode === 'flash' ? '背题模式 · 点击下方遮罩翻看信息' : (activeSession.studyMode === 'write' ? '手写模式 · 看照片手写姓名' : (activeSession.isExam ? '空白抽测 · 请完成下方全部题目' : '做题模式 · 根据照片选出正确信息'))}</span>
           ${wrongBadge}
         </div>
       </div>
@@ -930,12 +997,15 @@
 
     if (activeSession.studyMode === 'flash') {
       contentHtml += renderFlashcardBody(student, st);
+    } else if (activeSession.studyMode === 'write') {
+      contentHtml += renderWriteBody(student, st);
     } else {
       contentHtml += renderQuizQuestionsBody(student, st);
     }
 
     body.innerHTML = contentHtml;
     body.scrollTop = 0;
+    if (activeSession.studyMode === 'write') initHandwriteCanvas();
 
     // 实时保存断点
     if (activeSession.sessKey && !activeSession.isExam) {
@@ -1031,6 +1101,159 @@
     } else {
       renderCurrentQuizItem();
     }
+  }
+
+  // ==========================================================
+  // 手写模式：看照片手写姓名，可提示拼音防生僻字
+  // ==========================================================
+  function getHwState(st) {
+    if (!st.hw) st.hw = { strokes: [], revealed: false, hinted: false, rated: null };
+    return st.hw;
+  }
+
+  function renderWriteBody(student, st) {
+    const hw = getHwState(st);
+    const nameLen = String(student.name || '').length;
+    const pinyinBox = (hw.hinted || hw.revealed) && student.pinyin
+      ? `<div class="hw-pinyin-box">${escapeHtml(student.pinyin)}</div>` : '';
+    let tail = '';
+    if (!hw.revealed) {
+      tail = `<button class="flat-btn primary" style="width:100%;margin-top:12px;" onclick="revealHandwriteAnswer()">写完了，查看答案</button>`;
+    } else {
+      tail = `<div class="hw-answer-box">${escapeHtml(student.name)}</div>`;
+      if (!hw.rated) {
+        tail += `
+          <div style="font-size:12px;color:var(--text-sub);margin:10px 0 6px;font-weight:700;text-align:center;">对照你写的字，请自评（写错/错别字也算错）</div>
+          <div class="eb-btn-grid" style="grid-template-columns:1fr 1fr;">
+            <button class="eb-rate-btn forget" onclick="rateHandwrite(false)">写错了</button>
+            <button class="eb-rate-btn remember" onclick="rateHandwrite(true)">写对了</button>
+          </div>`;
+      } else {
+        tail += `<div style="margin-top:10px;padding:10px 12px;border-radius:10px;font-size:13px;font-weight:800;${hw.rated === 'ok' ? 'background:var(--correct-bg);color:var(--correct);' : 'background:var(--wrong-bg);color:var(--wrong);'}">${hw.rated === 'ok' ? '写对了！已记录本次识记成果。' : '已记入错题本与艾宾浩斯复习队列。'}</div>` + renderFullProfileCard(student);
+      }
+    }
+    return `
+      <div class="hw-guide-row">
+        <span>请在下方手写该学生的姓名（共 ${nameLen} 个字）</span>
+      </div>
+      <div class="hw-canvas-wrap"><canvas id="hwCanvas"></canvas></div>
+      <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px;">
+        <button class="flat-btn sm" onclick="undoHandwriteStroke()">撤销</button>
+        <button class="flat-btn sm" onclick="clearHandwrite()">清空</button>
+        <button class="flat-btn sm soft" onclick="toggleHandwritePinyin()">${hw.hinted ? '隐藏拼音' : '提示拼音'}</button>
+      </div>
+      ${pinyinBox}
+      ${tail}`;
+  }
+
+  function redrawHandwrite(canvas, strokes) {
+    const ctx = canvas.getContext('2d');
+    const dpr = canvas._dpr || 1;
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    const w = canvas.width / dpr, h = canvas.height / dpr;
+    // 田字格辅助线
+    const cs = getComputedStyle(document.body);
+    ctx.strokeStyle = cs.getPropertyValue('--border').trim() || '#e2e8f0';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 4]);
+    ctx.beginPath();
+    ctx.moveTo(0, h / 2); ctx.lineTo(w, h / 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = cs.getPropertyValue('--text-main').trim() || '#1e293b';
+    ctx.lineWidth = 3.2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    strokes.forEach(s => {
+      if (!s.length) return;
+      ctx.beginPath();
+      ctx.moveTo(s[0].x, s[0].y);
+      if (s.length === 1) ctx.lineTo(s[0].x + 0.1, s[0].y + 0.1);
+      for (let i = 1; i < s.length; i++) ctx.lineTo(s[i].x, s[i].y);
+      ctx.stroke();
+    });
+  }
+
+  function initHandwriteCanvas() {
+    const canvas = document.getElementById('hwCanvas');
+    if (!canvas || !activeSession) return;
+    const sid = activeSession.ids[activeSession.index];
+    const hw = getHwState(getOrCreateItemState(sid));
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    canvas._dpr = dpr;
+    canvas.width = Math.max(1, Math.round(rect.width * dpr));
+    canvas.height = Math.max(1, Math.round(rect.height * dpr));
+    redrawHandwrite(canvas, hw.strokes);
+
+    let current = null;
+    const pos = (e) => {
+      const r = canvas.getBoundingClientRect();
+      return { x: e.clientX - r.left, y: e.clientY - r.top };
+    };
+    canvas.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      canvas.setPointerCapture(e.pointerId);
+      current = [pos(e)];
+      hw.strokes.push(current);
+      redrawHandwrite(canvas, hw.strokes);
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!current) return;
+      current.push(pos(e));
+      redrawHandwrite(canvas, hw.strokes);
+    });
+    const end = () => { current = null; };
+    canvas.addEventListener('pointerup', end);
+    canvas.addEventListener('pointercancel', end);
+  }
+
+  function undoHandwriteStroke() {
+    if (!activeSession) return;
+    const hw = getHwState(getOrCreateItemState(activeSession.ids[activeSession.index]));
+    hw.strokes.pop();
+    const c = document.getElementById('hwCanvas');
+    if (c) redrawHandwrite(c, hw.strokes);
+  }
+
+  function clearHandwrite() {
+    if (!activeSession) return;
+    const hw = getHwState(getOrCreateItemState(activeSession.ids[activeSession.index]));
+    hw.strokes = [];
+    const c = document.getElementById('hwCanvas');
+    if (c) redrawHandwrite(c, hw.strokes);
+  }
+
+  function toggleHandwritePinyin() {
+    if (!activeSession) return;
+    const sid = activeSession.ids[activeSession.index];
+    const student = studentById.get(sid);
+    if (!student.pinyin) {
+      return showToast('该学生暂无拼音，请用最新版打包脚本重新生成数据包', 3000);
+    }
+    const hw = getHwState(getOrCreateItemState(sid));
+    hw.hinted = !hw.hinted;
+    renderCurrentQuizItem();
+  }
+
+  function revealHandwriteAnswer() {
+    if (!activeSession) return;
+    const hw = getHwState(getOrCreateItemState(activeSession.ids[activeSession.index]));
+    hw.revealed = true;
+    renderCurrentQuizItem();
+  }
+
+  function rateHandwrite(ok) {
+    if (!activeSession) return;
+    const sid = activeSession.ids[activeSession.index];
+    const st = getOrCreateItemState(sid);
+    const hw = getHwState(st);
+    if (hw.rated) return;
+    hw.rated = ok ? 'ok' : 'bad';
+    st.isAllCorrect = !!ok;
+    recordStudentOutcome(sid, !!ok, { name: !!ok }, activeSession.reviewKind || 'write');
+    renderCurrentQuizItem();
   }
 
   function renderQuizQuestionsBody(student, st) {
@@ -1248,7 +1471,7 @@
   }
 
   function setReviewStudyMode(mode) {
-    appConfig.reviewStudyMode = mode === 'flash' ? 'flash' : 'quiz';
+    appConfig.reviewStudyMode = normalizeMode(mode);
     saveConfig();
     renderWrongPane();
   }
@@ -1313,8 +1536,9 @@
     document.getElementById('btnStrategyErrorRate').classList.toggle('active', !isFav && strategy === 'errorRate');
     document.getElementById('btnStrategyEbbinghaus').classList.toggle('active', strategy === 'ebbinghaus');
 
-    document.getElementById('btnReviewModeQuiz').classList.toggle('active', appConfig.reviewStudyMode !== 'flash');
+    document.getElementById('btnReviewModeQuiz').classList.toggle('active', normalizeMode(appConfig.reviewStudyMode) === 'quiz');
     document.getElementById('btnReviewModeFlash').classList.toggle('active', appConfig.reviewStudyMode === 'flash');
+    document.getElementById('btnReviewModeWrite').classList.toggle('active', appConfig.reviewStudyMode === 'write');
 
     const descEl = document.getElementById('wrongStrategyDesc');
     if (strategy === 'ebbinghaus') {
@@ -1669,6 +1893,29 @@
       `;
     }).join('');
 
+    // 预估考核分数：随机抽 10 名学生，每人 10 分，满分 100
+    const est = estimateExamScore();
+
+    // 分专业正确率
+    const majorAgg = new Map();
+    allStudents.forEach(s => {
+      const m = s.major || '未分专业';
+      if (!majorAgg.has(m)) majorAgg.set(m, { att: 0, cor: 0 });
+      const st = userStore.studentStats[s.studentId];
+      if (st) { majorAgg.get(m).att += st.attempts || 0; majorAgg.get(m).cor += st.correct || 0; }
+    });
+    const majorRows = Array.from(majorAgg.entries()).map(([m, v]) => {
+      const r = v.att ? Math.round((v.cor / v.att) * 100) : 0;
+      return `
+        <div style="margin-bottom:10px;">
+          <div style="display:flex;justify-content:space-between;font-size:12.5px;margin-bottom:4px;">
+            <span style="font-weight:700;">${escapeHtml(m)}</span>
+            <span style="color:var(--text-sub);font-weight:700;">${v.att ? `${r}% (${v.cor}/${v.att})` : '暂无数据'}</span>
+          </div>
+          <div class="sub-progress-bar"><div class="sub-progress-fill" style="width:${r}%;background:${r >= 80 ? 'var(--correct)' : (r >= 60 ? 'var(--primary)' : 'var(--wrong)')};"></div></div>
+        </div>`;
+    }).join('');
+
     // 高频易错 Top 10
     const hardStudents = allStudents
       .map(s => ({ s, m: getStudentErrorMetrics(s.studentId) }))
@@ -1701,6 +1948,20 @@
     }
 
     body.innerHTML = `
+      <div class="flat-card primary-outline">
+        <div class="card-title-row">
+          <div class="card-title">预估考核分数</div>
+          <span class="tag-chip">考核 10 名学生 · 满分 100</span>
+        </div>
+        ${est ? `
+          <div style="display:flex;align-items:baseline;gap:6px;margin-top:6px;">
+            <span style="font-size:36px;font-weight:900;color:${est.score >= 80 ? 'var(--correct)' : (est.score >= 60 ? 'var(--primary)' : 'var(--wrong)')};">${est.score}</span>
+            <span style="font-size:13px;color:var(--text-sub);font-weight:700;">分（可能区间 ${est.low}–${est.high}）</span>
+          </div>
+          <div class="card-desc" style="margin-top:4px;">已练习 ${est.covered}/${allStudents.length} 人。按各学生历史正确率、最近一次结果与遗忘衰减估算，未练习的学生按 0 分计。${est.covered < allStudents.length ? '多练几位会更准。' : ''}</div>`
+          : `<div class="card-desc" style="margin-top:6px;">导入学生数据并练习后显示预估分数。</div>`}
+      </div>
+
       <div class="home-summary-grid" style="padding:0;">
         <div class="summary-stat-box">
           <div class="summary-stat-val primary">${allStudents.length}</div>
@@ -1722,10 +1983,21 @@
 
       <div class="flat-card">
         <div class="card-title-row">
-          <div class="card-title">分维度正确率分析</div>
+          <div class="card-title">近 8 周学习打卡热力图</div>
+          <span style="font-size:11.5px;color:var(--primary);font-weight:700;">累计 ${(userStore.checkins || []).length} 天</span>
+        </div>
+        <div class="heatmap-grid">${cells.join('')}</div>
+      </div>
+
+      <div class="flat-card">
+        <div class="card-title-row">
+          <div class="card-title">分模块正确率</div>
           <span class="tag-chip">定位薄弱项</span>
         </div>
-        <div style="margin-top:8px;">${fieldRows}</div>
+        <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin:8px 0;">按考核项目</div>
+        <div>${fieldRows}</div>
+        <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin:12px 0 8px;border-top:1px dashed var(--border);padding-top:10px;">按专业</div>
+        <div>${majorRows}</div>
       </div>
 
       <div class="flat-card">
@@ -1735,15 +2007,33 @@
         </div>
         <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">${hardHtml}</div>
       </div>
-
-      <div class="flat-card">
-        <div class="card-title-row">
-          <div class="card-title">近 8 周学习打卡热力图</div>
-          <span style="font-size:11.5px;color:var(--primary);font-weight:700;">累计 ${(userStore.checkins || []).length} 天</span>
-        </div>
-        <div class="heatmap-grid">${cells.join('')}</div>
-      </div>
     `;
+  }
+
+  function estimateExamScore() {
+    if (!allStudents.length) return null;
+    const nowTs = Date.now();
+    const masteries = [];
+    let covered = 0;
+    allStudents.forEach(s => {
+      const st = userStore.studentStats[s.studentId];
+      if (!st || !st.attempts) { masteries.push(0); return; }
+      covered++;
+      const acc = st.correct / st.attempts;
+      const last = userStore.roundPracticed[s.studentId];
+      const lastOk = last ? (last.ok ? 1 : 0) : acc;
+      const base = 0.6 * acc + 0.4 * lastOk;
+      const days = Math.max(0, (nowTs - (st.lastAt || nowTs)) / 86400000);
+      const halfLife = 2 + 3 * Math.min(st.correct || 0, 5);
+      masteries.push(base * Math.pow(0.5, days / halfLife));
+    });
+    const n = masteries.length;
+    const mean = masteries.reduce((a, b) => a + b, 0) / n;
+    const variance = masteries.reduce((a, b) => a + (b - mean) * (b - mean), 0) / n;
+    const sd = Math.sqrt(variance / Math.min(10, n)) * 100;
+    const score = mean * 100;
+    const clamp = v => Math.max(0, Math.min(100, Math.round(v)));
+    return { score: clamp(score), low: clamp(score - sd), high: clamp(score + sd), covered };
   }
 
   // ==========================================================
@@ -1766,17 +2056,8 @@
     }
 
     // 考核字段多选网格
-    const grid = document.getElementById('settingsFieldCheckGrid');
-    grid.innerHTML = ALL_FIELDS.map(f => {
-      const available = !allStudents.length || hasFieldInBank(f.key);
-      const checked = appConfig.quizFields.includes(f.key) && available;
-      return `
-        <label class="field-check-item ${checked ? 'checked' : ''} ${!available ? 'disabled' : ''}">
-          <input type="checkbox" ${checked ? 'checked' : ''} ${!available ? 'disabled' : ''} onchange="toggleQuizField('${f.key}', this.checked)">
-          <span>${escapeHtml(f.label)}${f.optional ? (available ? ' (可选)' : ' (表无此列)') : ''}</span>
-        </label>
-      `;
-    }).join('');
+    renderFieldCheckGrid('settingsFieldCheckGrid');
+    renderFieldCheckGrid('practiceFieldCheckGrid');
 
     document.getElementById('settingAutoSubmitQuiz').checked = !!appConfig.autoSubmitQuiz;
     document.getElementById('settingDailyAutoBackup').checked = appConfig.dailyAutoBackup !== false;
@@ -1791,6 +2072,21 @@
     }
 
     refreshDailyBackupStatusText();
+  }
+
+  function renderFieldCheckGrid(containerId) {
+    const grid = document.getElementById(containerId);
+    if (!grid) return;
+    grid.innerHTML = ALL_FIELDS.map(f => {
+      const available = !allStudents.length || hasFieldInBank(f.key);
+      const checked = appConfig.quizFields.includes(f.key) && available;
+      return `
+        <label class="field-check-item ${checked ? 'checked' : ''} ${!available ? 'disabled' : ''}">
+          <input type="checkbox" ${checked ? 'checked' : ''} ${!available ? 'disabled' : ''} onchange="toggleQuizField('${f.key}', this.checked)">
+          <span>${escapeHtml(f.label)}${f.optional ? (available ? ' (可选)' : ' (表无此列)') : ''}</span>
+        </label>
+      `;
+    }).join('');
   }
 
   function toggleQuizField(fieldKey, isChecked) {
@@ -1853,6 +2149,7 @@
           major: String(item.major || '未分专业').trim(),
           nativePlace: String(item.nativePlace || '').trim(),
           hukou: String(item.hukou || '').trim(),
+          pinyin: String(item.pinyin || '').trim(),
           isKeyConcern: String(item.isKeyConcern || '').trim(),
           isFinanciallyNeedy: String(item.isFinanciallyNeedy || '').trim(),
           photo: String(item.photo || '').trim()
@@ -2559,6 +2856,14 @@
     handleInlineSearch,
     openSingleStudentFlash,
     setPreferredStudyMode,
+    openPracticeSettings,
+    setPracticeBatch,
+    refreshReviewRounds,
+    undoHandwriteStroke,
+    clearHandwrite,
+    toggleHandwritePinyin,
+    revealHandwriteAnswer,
+    rateHandwrite,
     startQuickDeck,
     startMajorPractice,
     exitQuizToHome,

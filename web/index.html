@@ -723,6 +723,80 @@
     .heat-cell.l4 { background: #1d4ed8; }
 
     /* 底部 5 栏导航 */
+    .practice-setting-bar {
+      position: fixed;
+      bottom: calc(62px + env(safe-area-inset-bottom, 0px));
+      left: 50%;
+      transform: translateX(-50%);
+      width: 100%;
+      max-width: 480px;
+      padding: 8px 16px;
+      background: var(--card-bg);
+      border-top: 1px solid var(--border);
+      border-left: 1px solid var(--border);
+      border-right: 1px solid var(--border);
+      display: none;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      z-index: 29;
+    }
+    .practice-setting-bar.show { display: flex; }
+    .practice-setting-summary {
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--text-sub);
+      line-height: 1.45;
+      min-width: 0;
+    }
+    .practice-setting-summary strong { color: var(--primary); }
+    .hw-canvas-wrap {
+      border: 1.5px dashed var(--primary-border);
+      border-radius: 12px;
+      background: var(--card-bg);
+      overflow: hidden;
+    }
+    #hwCanvas {
+      display: block;
+      width: 100%;
+      height: 190px;
+      touch-action: none;
+      cursor: crosshair;
+    }
+    .hw-guide-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 12px;
+      color: var(--text-sub);
+      font-weight: 700;
+      margin-bottom: 8px;
+    }
+    .hw-pinyin-box {
+      margin-top: 8px;
+      padding: 8px 12px;
+      border-radius: 9px;
+      background: var(--primary-light);
+      border: 1.5px solid var(--primary-border);
+      color: var(--primary);
+      font-size: 16px;
+      font-weight: 800;
+      text-align: center;
+      letter-spacing: 1px;
+    }
+    .hw-answer-box {
+      margin-top: 10px;
+      padding: 12px;
+      border-radius: 10px;
+      border: 1.5px solid var(--correct);
+      background: var(--correct-bg);
+      color: var(--correct);
+      text-align: center;
+      font-size: 24px;
+      font-weight: 900;
+    }
+
+    /* 底部 5 栏导航 */
     .bottom-tabbar {
       position: fixed;
       bottom: 0;
@@ -1304,17 +1378,6 @@
         </div>
       </div>
 
-      <!-- 默认进入模式切换条 -->
-      <div class="mode-switch-bar" id="homeModeBar" style="display:none;">
-        <div style="display:flex;align-items:center;gap:8px;">
-          <span style="font-size:12.5px;font-weight:800;color:var(--text-main);">练习模式</span>
-          <div class="seg-group">
-            <button class="seg-btn active" id="btnHomeModeQuiz" onclick="setPreferredStudyMode('quiz')">做题模式</button>
-            <button class="seg-btn" id="btnHomeModeFlash" onclick="setPreferredStudyMode('flash')">背题模式</button>
-          </div>
-        </div>
-        <button class="flat-btn sm" onclick="switchBottomTab('settings')" title="配置做题模式考核字段">考核项(<span id="homeActiveFieldsCount">6</span>)</button>
-      </div>
 
       <!-- 空库引导卡片 -->
       <div class="empty-guide-card" id="homeEmptyGuide">
@@ -1352,6 +1415,7 @@
       <div class="pane-section-header">
         <div class="pane-section-title">错题本与收藏</div>
         <div style="display:flex;gap:6px;">
+          <button class="flat-btn sm" onclick="refreshReviewRounds()" title="重新抽取本轮复习名单并清除断点">刷新多轮</button>
           <button class="flat-btn sm" id="btnRestartWrongDirect" style="display:none;" onclick="startWrongOrFavDirect(true)">重练</button>
           <button class="flat-btn primary sm" id="btnStartWrongDirect" onclick="startWrongOrFavDirect(false)">全库开练</button>
         </div>
@@ -1380,6 +1444,7 @@
           <div class="seg-group">
             <button class="seg-btn active" id="btnReviewModeQuiz" onclick="setReviewStudyMode('quiz')">做题模式</button>
             <button class="seg-btn" id="btnReviewModeFlash" onclick="setReviewStudyMode('flash')">背题模式</button>
+            <button class="seg-btn" id="btnReviewModeWrite" onclick="setReviewStudyMode('write')">手写模式</button>
           </div>
         </div>
 
@@ -1646,6 +1711,12 @@
       </footer>
     </div>
 
+    <!-- 首页底部练习设置条 -->
+    <div class="practice-setting-bar" id="practiceSettingBar">
+      <div class="practice-setting-summary" id="practiceSettingSummary"></div>
+      <button class="flat-btn primary sm" style="flex-shrink:0;" onclick="openPracticeSettings()">练习设置</button>
+    </div>
+
     <!-- 底部 5 栏 TabBar -->
     <nav class="bottom-tabbar" id="bottomTabbar">
       <button class="tabbar-item active" id="tabBtnHome" onclick="switchBottomTab('home')">
@@ -1669,6 +1740,48 @@
         <span>设置</span>
       </button>
     </nav>
+  </div>
+
+  <!-- 练习设置弹窗（模式 / 每次人数 / 考核项 / 新一轮） -->
+  <div class="modal-mask" id="practiceSettingsModal" onclick="if(event.target===this)closeModal('practiceSettingsModal')">
+    <div class="modal-card">
+      <div class="modal-header-row">
+        <div class="modal-title">练习设置</div>
+        <button class="tool-icon-btn" onclick="closeModal('practiceSettingsModal')"><svg class="svg-icon" viewBox="0 0 24 24"><use href="#icon-close"/></svg></button>
+      </div>
+      <div>
+        <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:6px;">练习模式</div>
+        <div class="seg-group" style="display:flex;">
+          <button class="seg-btn" style="flex:1;" id="pmodeQuiz" onclick="setPreferredStudyMode('quiz')">做题模式</button>
+          <button class="seg-btn" style="flex:1;" id="pmodeFlash" onclick="setPreferredStudyMode('flash')">背题模式</button>
+          <button class="seg-btn" style="flex:1;" id="pmodeWrite" onclick="setPreferredStudyMode('write')">手写模式</button>
+        </div>
+        <div class="card-desc" style="margin-top:6px;" id="pmodeDesc"></div>
+      </div>
+      <div>
+        <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:6px;">每次练习人数</div>
+        <div class="pill-row" id="practiceBatchPills">
+          <button class="count-pill" data-batch="10" onclick="setPracticeBatch(10)">10人</button>
+          <button class="count-pill" data-batch="15" onclick="setPracticeBatch(15)">15人</button>
+          <button class="count-pill" data-batch="20" onclick="setPracticeBatch(20)">20人</button>
+          <button class="count-pill" data-batch="30" onclick="setPracticeBatch(30)">30人</button>
+          <button class="count-pill" data-batch="50" onclick="setPracticeBatch(50)">50人</button>
+          <button class="count-pill" data-batch="0" onclick="setPracticeBatch(0)">全部</button>
+          <input type="number" min="1" max="999" id="practiceCustomBatch" class="custom-batch-input" placeholder="自定义" onchange="setPracticeBatch(this.value)">
+        </div>
+      </div>
+      <div>
+        <div style="display:flex;justify-content:space-between;align-items:center;">
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);">做题模式考核项</div>
+          <button class="flat-btn sm" onclick="resetDefaultQuizFields()">恢复默认6项</button>
+        </div>
+        <div class="field-check-grid" id="practiceFieldCheckGrid"></div>
+      </div>
+      <div style="display:flex;gap:8px;">
+        <button class="flat-btn" style="flex:1;" onclick="closeModal('practiceSettingsModal');openNewRoundModal()">开启新一轮</button>
+        <button class="flat-btn primary" style="flex:1;" onclick="closeModal('practiceSettingsModal')">完成</button>
+      </div>
+    </div>
   </div>
 
   <!-- 照片全屏放大预览弹窗 -->
