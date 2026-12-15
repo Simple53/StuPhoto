@@ -1,0 +1,17 @@
+{
+  "name": "学情考核助手 - StuPhoto",
+  "short_name": "学情考核助手",
+  "description": "纯本地离线学生照片与学情信息识记学习系统",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#2563eb",
+  "icons": [
+    {
+      "src": "icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

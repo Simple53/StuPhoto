@@ -1,0 +1,47 @@
+name: StuPhoto
+options:
+  bundleIdPrefix: com.stuphoto
+  deploymentTarget:
+    iOS: "15.0"
+settings:
+  base:
+    PRODUCT_BUNDLE_IDENTIFIER: com.stuphoto.app
+    MARKETING_VERSION: 0.0.1
+    CURRENT_PROJECT_VERSION: 1
+    SWIFT_VERSION: "5.0"
+    TARGETED_DEVICE_FAMILY: "1,2"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+    AD_HOC_CODE_SIGNING_ALLOWED: "YES"
+targets:
+  StuPhoto:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: StuPhoto
+        excludes:
+          - "web/**"
+      - path: StuPhoto/web
+        type: folder
+        buildPhase: resources
+    info:
+      path: StuPhoto/Info.plist
+      properties:
+        CFBundleDisplayName: 学情考核助手
+        CFBundleName: StuPhoto
+        CFBundleShortVersionString: "0.0.1"
+        CFBundleVersion: "1"
+        LSRequiresIPhoneOS: true
+        UILaunchScreen: {}
+        UIViewControllerBasedStatusBarAppearance: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight

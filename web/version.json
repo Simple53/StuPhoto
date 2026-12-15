@@ -1,0 +1,14 @@
+{
+  "version": "0.0.1",
+  "versionCode": 1,
+  "title": "学情考核助手 (StuPhoto) v0.0.1 - 首个正式版本",
+  "releaseDate": "2026-12-15",
+  "changelog": [
+    "支持纯本地离线导入学生照片数据包 (.json) 或 CSV + 多选照片，数据仅保存在本机 IndexedDB，零联网零隐私外泄",
+    "提供「背题模式」（看图逐项点击翻卡 + 艾宾浩斯记忆反馈）与「做题模式」（看图多题智能干扰项选择）双核心学习体验",
+    "完整内置错题本与收藏夹，支持普通复习、错误率优先与艾宾浩斯抗遗忘三种复习策略及按专业卡片断点续练",
+    "内置模拟抽测、分维度正确率统计、每日自动缓存保护、轻量级缓存导出/导入以及应用内更新检查"
+  ],
+  "downloadUrl": "https://github.com/Simple53/StuPhoto/releases/download/v0.0.1/StuPhoto-v0.0.1.apk",
+  "acceleratedDownloadUrl": "https://gh-proxy.com/https://github.com/Simple53/StuPhoto/releases/download/v0.0.1/StuPhoto-v0.0.1.apk"
+}
