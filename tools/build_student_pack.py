@@ -53,6 +53,7 @@ FIELD_ALIASES: dict[str, list[str]] = {
     "hukou": ["户口", "户口（省份）", "户口(省份)", "户口省份", "户籍", "户籍（省份）", "户籍(省份)", "户籍省份", "hukou"],
     "isKeyConcern": ["是否重点关注", "重点关注", "重点关注学生", "重点关心", "iskeyconcern", "key_concern"],
     "isFinanciallyNeedy": ["是否困难生", "困难生", "是否家庭经济困难", "家庭经济困难", "资助对象", "贫困生", "isfinanciallyneedy", "needy"],
+    "phone": ["手机号", "手机", "联系电话", "电话", "联系方式", "phone", "mobile", "tel"],
 }
 
 REQUIRED_FIELDS = ["studentId", "name"]
@@ -219,6 +220,7 @@ def read_table(path: Path) -> tuple[list[dict[str, Any]], list[str], list[dict[s
             "pinyin": name_to_pinyin(name),
             "isKeyConcern": normalize_bool_cn(get_cell("isKeyConcern")) if "isKeyConcern" in col_map else "",
             "isFinanciallyNeedy": normalize_bool_cn(get_cell("isFinanciallyNeedy")) if "isFinanciallyNeedy" in col_map else "",
+            "phone": get_cell("phone") if "phone" in col_map else "",
         }
         for key, _label, cidx in custom_cols:
             rec[key] = get_cell_by_idx(cidx)

@@ -22,7 +22,8 @@
     { key: 'nativePlace', label: '籍贯（省份）', defaultOn: true, optional: true, binary: false },
     { key: 'hukou', label: '户口（省份）', defaultOn: true, optional: true, binary: false },
     { key: 'isKeyConcern', label: '是否重点关注', defaultOn: true, optional: true, binary: true, choices: ['是', '否'] },
-    { key: 'isFinanciallyNeedy', label: '是否困难生', defaultOn: true, optional: true, binary: true, choices: ['是', '否'] }
+    { key: 'isFinanciallyNeedy', label: '是否困难生', defaultOn: true, optional: true, binary: true, choices: ['是', '否'] },
+    { key: 'phone', label: '手机号', defaultOn: false, optional: true, binary: false }
   ];
 
   const DEFAULT_QUIZ_FIELDS = STANDARD_FIELDS.filter(f => f.defaultOn).map(f => f.key);
@@ -82,6 +83,7 @@
   let quickCsvFile = null;
   let quickPhotoFiles = [];
   let quickZipFiles = [];
+  let currentDetailStudentId = null;
   let pendingPackImport = null;
 
   // 月历热力图状态
@@ -537,19 +539,13 @@
     document.getElementById('homeMainCard').style.display = hasData ? 'flex' : 'none';
     document.getElementById('homeQuickHeader').style.display = hasData ? 'flex' : 'none';
     document.getElementById('homeQuickModules').style.display = hasData ? 'grid' : 'none';
+    const newRoundFooter = document.getElementById('homeNewRoundFooter');
+    if (newRoundFooter) newRoundFooter.style.display = hasData ? 'block' : 'none';
 
     // 打卡红点
     const checkedToday = userStore.checkins.includes(todayStr());
     const dot = document.getElementById('checkinRedDot');
     if (dot) dot.style.display = checkedToday ? 'none' : 'block';
-
-    // 数据包状态文本
-    const statusText = document.getElementById('homePackStatusText');
-    if (statusText) {
-      statusText.textContent = hasData
-        ? `当前库：${packMeta.packName || '本地学生库'}（第 ${userStore.roundIndex || 1} 轮 · 纯离线）`
-        : '纯本地离线运行 · 数据仅存于本机';
-    }
 
     // 4 宫格概览
     const total = allStudents.length;
@@ -810,17 +806,24 @@
   }
 
   function handleInlineSearch(rawVal) {
-    const q = String(rawVal || '').trim().toLowerCase();
+    const raw = String(rawVal || '').trim().toLowerCase();
     const panel = document.getElementById('inlineSearchResultsPanel');
     const listEl = document.getElementById('inlineSearchResultsList');
     const countEl = document.getElementById('inlineSearchCountText');
-    if (!q) {
+    if (!raw) {
       panel.style.display = 'none';
       return;
     }
+    // 支持空格/逗号分隔的多关键词组合搜索（学号、手机号、姓名、拼音及全部扩展列）
+    const tokens = raw.split(/[\s,，、;；]+/).filter(Boolean);
     const hits = allStudents.filter(s => {
-      const blob = `${s.studentId} ${s.name} ${s.major} ${s.nativePlace} ${s.hukou}`.toLowerCase();
-      return blob.includes(q);
+      const parts = [];
+      Object.entries(s).forEach(([k, v]) => {
+        if (k === 'photo' || v == null) return;
+        parts.push(String(v));
+      });
+      const blob = parts.join(' ').toLowerCase();
+      return tokens.every(tok => blob.includes(tok));
     }).slice(0, 30);
 
     panel.style.display = 'block';
@@ -829,16 +832,81 @@
       listEl.innerHTML = `<div style="text-align:center;padding:18px;font-size:12.5px;color:var(--text-muted);">未匹配到相关学生</div>`;
       return;
     }
-    listEl.innerHTML = hits.map(s => `
-      <div class="search-result-item" onclick="openSingleStudentFlash('${escapeHtml(s.studentId)}')">
-        ${s.photo ? `<img class="search-avatar-thumb" src="${s.photo}" alt="">` : `<div class="search-avatar-thumb"></div>`}
-        <div style="flex:1;min-width:0;">
-          <div style="font-size:14px;font-weight:800;color:var(--text-main);">${escapeHtml(s.name)} <span style="font-size:11.5px;font-weight:600;color:var(--text-sub);">${escapeHtml(s.studentId)}</span></div>
-          <div style="font-size:11.5px;color:var(--text-sub);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.major)} · 籍贯:${escapeHtml(s.nativePlace || '-')} · 户口:${escapeHtml(s.hukou || '-')}</div>
+    listEl.innerHTML = hits.map(s => {
+      const subParts = [s.major, s.phone ? `手机:${s.phone}` : '', s.nativePlace ? `籍贯:${s.nativePlace}` : ''].filter(Boolean);
+      return `
+        <div class="search-result-item" onclick="openStudentDetailModal('${escapeHtml(s.studentId)}')">
+          ${s.photo ? `<img class="search-avatar-thumb" src="${s.photo}" alt="">` : `<div class="search-avatar-thumb"></div>`}
+          <div style="flex:1;min-width:0;">
+            <div style="font-size:14px;font-weight:800;color:var(--text-main);">${escapeHtml(s.name)} <span style="font-size:11.5px;font-weight:600;color:var(--text-sub);">${escapeHtml(s.studentId)}</span></div>
+            <div style="font-size:11.5px;color:var(--text-sub);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(subParts.join(' · ') || '点击查看全部信息')}</div>
+          </div>
+          <span class="tag-chip">详情</span>
         </div>
-        <span class="tag-chip">查看</span>
+      `;
+    }).join('');
+  }
+
+  function openStudentDetailModal(sid) {
+    const student = studentById.get(sid);
+    if (!student) return;
+    currentDetailStudentId = sid;
+    document.getElementById('studentDetailModalTitle').textContent = `${student.name} · 完整信息`;
+
+    const photoHtml = student.photo
+      ? `<img src="${student.photo}" alt="学生照片" onclick="openPhotoZoom('${escapeHtml(sid)}')" style="width:140px;height:178px;object-fit:cover;border-radius:10px;border:1.5px solid var(--border);cursor:zoom-in;">`
+      : `<div style="width:140px;height:178px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--text-muted);">暂无照片</div>`;
+
+    const knownKeys = new Set();
+    const rows = [];
+    getAllFieldDefs().forEach(f => {
+      knownKeys.add(f.key);
+      const val = String(student[f.key] || '').trim();
+      if (!val) return;
+      const isWarn = (f.key === 'isKeyConcern' || f.key === 'isFinanciallyNeedy') && val === '是';
+      rows.push({ label: f.label, val, isWarn });
+    });
+    if (student.pinyin) {
+      rows.splice(1, 0, { label: '姓名拼音', val: student.pinyin, isWarn: false });
+    }
+    // 兜底展示任意未在标准列表里的额外字段
+    Object.entries(student).forEach(([k, v]) => {
+      if (k === 'photo' || k === 'pinyin' || knownKeys.has(k)) return;
+      const val = String(v || '').trim();
+      if (val) rows.push({ label: k, val, isWarn: false });
+    });
+
+    const rowsHtml = rows.map(r => `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;">
+        <span style="color:var(--text-sub);font-weight:700;flex-shrink:0;">${escapeHtml(r.label)}</span>
+        <span style="font-weight:800;text-align:right;word-break:break-all;${r.isWarn ? 'color:var(--wrong);background:var(--wrong-bg);padding:2px 8px;border-radius:5px;' : 'color:var(--text-main);'}">${escapeHtml(r.val)}</span>
       </div>
     `).join('');
+
+    document.getElementById('studentDetailModalBody').innerHTML = `
+      <div style="display:flex;justify-content:center;margin-bottom:10px;">${photoHtml}</div>
+      <div>${rowsHtml}</div>
+    `;
+    const favBtn = document.getElementById('btnDetailToggleFav');
+    if (favBtn) favBtn.textContent = userStore.favorites[sid] ? '取消收藏' : '收藏学生';
+    openModal('studentDetailModal');
+  }
+
+  function toggleFavoriteFromDetail() {
+    if (!currentDetailStudentId) return;
+    const sid = currentDetailStudentId;
+    if (userStore.favorites[sid]) {
+      delete userStore.favorites[sid];
+      delete userStore.ebbinghausFav[sid];
+      showToast('已取消收藏');
+    } else {
+      userStore.favorites[sid] = Date.now();
+      userStore.ebbinghausFav[sid] = { reviewCount: 0, lastReviewAt: 0 };
+      showToast('已加入我的收藏');
+    }
+    saveUserStore();
+    const favBtn = document.getElementById('btnDetailToggleFav');
+    if (favBtn) favBtn.textContent = userStore.favorites[sid] ? '取消收藏' : '收藏学生';
   }
 
   function openSingleStudentFlash(sid) {
@@ -1429,6 +1497,7 @@
         <span>请在下方手写该学生的姓名（共 ${nameLen} 个字）</span>
       </div>
       <div class="hw-canvas-wrap"><canvas id="hwCanvas"></canvas></div>
+      <div style="font-size:11px;color:var(--text-muted);text-align:center;margin-top:5px;">提示：单指书写姓名，双指上下滑动可滚动页面</div>
       <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px;">
         <button class="flat-btn sm" onclick="undoHandwriteStroke()">撤销</button>
         <button class="flat-btn sm" onclick="clearHandwrite()">清空</button>
@@ -1480,23 +1549,67 @@
     redrawHandwrite(canvas, hw.strokes);
 
     let current = null;
+    const activePointers = new Map();
+    let isTwoFingerScrolling = false;
+    let lastTwoFingerMidY = 0;
+
     const pos = (e) => {
       const r = canvas.getBoundingClientRect();
       return { x: e.clientX - r.left, y: e.clientY - r.top };
     };
+    const getMidY = () => {
+      let sum = 0;
+      activePointers.forEach(p => { sum += p.clientY; });
+      return activePointers.size ? sum / activePointers.size : 0;
+    };
+
     canvas.addEventListener('pointerdown', (e) => {
       e.preventDefault();
-      canvas.setPointerCapture(e.pointerId);
+      activePointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+
+      if (activePointers.size >= 2) {
+        // 切换为双指滚动页面，撤回刚误触的短笔画
+        if (current && current.length <= 4 && hw.strokes[hw.strokes.length - 1] === current) {
+          hw.strokes.pop();
+          redrawHandwrite(canvas, hw.strokes);
+        }
+        current = null;
+        isTwoFingerScrolling = true;
+        lastTwoFingerMidY = getMidY();
+        return;
+      }
+
+      isTwoFingerScrolling = false;
       current = [pos(e)];
       hw.strokes.push(current);
       redrawHandwrite(canvas, hw.strokes);
     });
+
     canvas.addEventListener('pointermove', (e) => {
+      if (activePointers.has(e.pointerId)) {
+        activePointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      }
+      if (isTwoFingerScrolling || activePointers.size >= 2) {
+        const midY = getMidY();
+        const dy = midY - lastTwoFingerMidY;
+        lastTwoFingerMidY = midY;
+        const scrollBody = document.getElementById('quizScrollBody');
+        if (scrollBody && Math.abs(dy) > 0.2) {
+          scrollBody.scrollTop -= dy;
+        }
+        return;
+      }
       if (!current) return;
       current.push(pos(e));
       redrawHandwrite(canvas, hw.strokes);
     });
-    const end = () => { current = null; };
+
+    const end = (e) => {
+      activePointers.delete(e.pointerId);
+      if (activePointers.size < 2) isTwoFingerScrolling = false;
+      if (activePointers.size === 0) current = null;
+    };
     canvas.addEventListener('pointerup', end);
     canvas.addEventListener('pointercancel', end);
   }
@@ -2751,6 +2864,7 @@
             pinyin: String(item.pinyin || '').trim(),
             isKeyConcern: String(item.isKeyConcern || '').trim(),
             isFinanciallyNeedy: String(item.isFinanciallyNeedy || '').trim(),
+            phone: String(item.phone || '').trim(),
             photo: String(item.photo || '').trim()
           };
           customFields.forEach(cf => {
@@ -2972,7 +3086,8 @@
         nativePlace: ['籍贯', '籍贯省份', '生源地'],
         hukou: ['户口', '户籍', '户口省份'],
         isKeyConcern: ['重点关注', '是否重点关注'],
-        isFinanciallyNeedy: ['困难生', '是否困难生', '家庭经济困难']
+        isFinanciallyNeedy: ['困难生', '是否困难生', '家庭经济困难'],
+        phone: ['手机号', '手机', '联系电话', '电话', '联系方式', 'phone', 'mobile']
       };
       const headers = rows[0].map(h => h.replace(/[\s_\-（）()：:]+/g, '').toLowerCase());
       const colMap = {};
@@ -3008,6 +3123,7 @@
           hukou: colMap.hukou !== undefined ? String(r[colMap.hukou] || '').trim() : '',
           isKeyConcern: colMap.isKeyConcern !== undefined ? normBool(r[colMap.isKeyConcern]) : '',
           isFinanciallyNeedy: colMap.isFinanciallyNeedy !== undefined ? normBool(r[colMap.isFinanciallyNeedy]) : '',
+          phone: colMap.phone !== undefined ? String(r[colMap.phone] || '').trim() : '',
           photo: ''
         };
         customFields.forEach(cf => { rec[cf.key] = String(r[cf.idx] || '').trim(); });
@@ -3436,6 +3552,56 @@
       ? latestReleaseInfo.changelog.map(l => `<div>• ${escapeHtml(l)}</div>`).join('')
       : escapeHtml(String(latestReleaseInfo.changelog || ''));
     document.getElementById('apkDownloadProgressWrap').style.display = 'none';
+    document.getElementById('btnUpdateAccelerated').style.display = 'inline-flex';
+    document.getElementById('btnUpdateDirect').style.display = 'inline-flex';
+    document.getElementById('btnUpdateDismiss').textContent = '稍后再说';
+    openModal('appUpdateModal');
+  }
+
+  async function checkAndShowPostUpdateChangelog() {
+    const curVer = getEffectiveAppVersion();
+    const seenKey = 'StuPhoto_last_seen_version';
+    let lastSeenVer = '';
+    try { lastSeenVer = localStorage.getItem(seenKey) || ''; } catch (e) {}
+    const hasExisting = allStudents.length > 0 || hasAnyUserProgress();
+
+    if (lastSeenVer === curVer) return;
+    try { localStorage.setItem(seenKey, curVer); } catch (e) {}
+
+    // 老版本升级用户或已有本地数据的设备，更新后弹窗提示本次更改内容
+    if (!lastSeenVer && !hasExisting) return;
+
+    let info = await fetchJsonWithTimeout(`./version.json?_t=${Date.now()}`, 3000);
+    if (!info || compareVersions(info.version, curVer) !== 0) {
+      info = {
+        version: curVer,
+        releaseDate: '2026-12-16',
+        changelog: [
+          '首页重构为「学情考核」极简单行卡片与精简快捷入口，并将「开启新一轮」移至首页最下方',
+          '搜索支持学号、手机号、姓名多关键词组合检索，点击直接弹窗显示学生全部信息',
+          '新增手写模式（支持双指上下滑动滚动页面 + 离线拼音提示）、相似模拟姓名、一轮统一交卷与答题卡直接交卷',
+          '修复做题选答跳回顶部照片问题并新增「反复强化」开关；统计页升级为月历热力图与 10 人考核预估分',
+          '设置页升级为响应式直角主从布局（手机竖排二级页 / 电脑左栏右内容），支持自动检查更新与重传数据差异保护'
+        ]
+      };
+    }
+    openPostUpdateChangelogModal(info);
+  }
+
+  function openPostUpdateChangelogModal(info) {
+    const curVer = getEffectiveAppVersion();
+    document.getElementById('updateModalMainTitle').textContent = '已更新至最新版本';
+    document.getElementById('updateModalNewTag').textContent = `v${curVer}`;
+    document.getElementById('updateModalVersionCompare').textContent = `当前已运行 v${curVer}，本次更新内容如下：`;
+    document.getElementById('updateModalReleaseDate').textContent = `发布日期：${info.releaseDate || '最新发布'}`;
+    const logBox = document.getElementById('updateModalChangelog');
+    logBox.innerHTML = Array.isArray(info.changelog)
+      ? info.changelog.map(l => `<div style="margin-bottom:4px;">• ${escapeHtml(l)}</div>`).join('')
+      : escapeHtml(String(info.changelog || ''));
+    document.getElementById('apkDownloadProgressWrap').style.display = 'none';
+    document.getElementById('btnUpdateAccelerated').style.display = 'none';
+    document.getElementById('btnUpdateDirect').style.display = 'none';
+    document.getElementById('btnUpdateDismiss').textContent = '我知道了';
     openModal('appUpdateModal');
   }
 
@@ -3478,13 +3644,13 @@
   function bindGesturesAndKeys() {
     const quizBody = document.getElementById('quizScrollBody');
     quizBody.addEventListener('touchstart', (e) => {
-      if (!e.touches.length) return;
+      if (!e.touches.length || (e.target && e.target.id === 'hwCanvas')) return;
       touchStartX = e.touches[0].clientX;
       touchStartY = e.touches[0].clientY;
     }, { passive: true });
 
     quizBody.addEventListener('touchend', (e) => {
-      if (!activeSession || !e.changedTouches.length) return;
+      if (!activeSession || !e.changedTouches.length || (e.target && e.target.id === 'hwCanvas')) return;
       const dx = e.changedTouches[0].clientX - touchStartX;
       const dy = e.changedTouches[0].clientY - touchStartY;
       if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.6) {
@@ -3524,6 +3690,7 @@
 
     renderHomePane();
     await checkDailyBackupRecoveryOnBoot();
+    await checkAndShowPostUpdateChangelog();
 
     // 启动时自动静默检查更新（默认开启，12 小时内不重复请求，绝不上传任何本地数据）
     if (appConfig.autoCheckUpdate !== false && location.hostname !== '127.0.0.1' && location.hostname !== 'localhost') {
@@ -3552,6 +3719,8 @@
     expandInlineSearch,
     collapseInlineSearch,
     handleInlineSearch,
+    openStudentDetailModal,
+    toggleFavoriteFromDetail,
     openSingleStudentFlash,
     setPreferredStudyMode,
     openPracticeSettings,
