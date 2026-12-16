@@ -1527,6 +1527,30 @@
     .sheet-cell.done-ok { border-color: var(--correct); color: var(--correct); background: var(--correct-bg); }
     .sheet-cell.done-err { border-color: var(--wrong); color: var(--wrong); background: var(--wrong-bg); }
 
+    /* 允许在档案弹窗中长按选中并复制任意字段 */
+    .copyable-field-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+      padding: 9px 6px;
+      border-bottom: 1px solid var(--border);
+      font-size: 13px;
+      user-select: text;
+      -webkit-user-select: text;
+      -webkit-touch-callout: default;
+      cursor: pointer;
+    }
+    .copyable-field-row:active { background: var(--bg); }
+    .copyable-field-val {
+      font-weight: 800;
+      text-align: right;
+      word-break: break-all;
+      user-select: text;
+      -webkit-user-select: text;
+      -webkit-touch-callout: default;
+    }
+
     /* Toast */
     .toast-box {
       position: fixed;
@@ -2286,8 +2310,8 @@
     </div>
   </div>
 
-  <!-- 版本更新弹窗 -->
-  <div class="modal-mask" id="appUpdateModal" onclick="if(event.target===this)dismissUpdateModal()">
+  <!-- 版本更新弹窗（更新日志态禁止点遮罩误关，需点击确认） -->
+  <div class="modal-mask" id="appUpdateModal" onclick="if(event.target===this && !window.__isPostUpdateModal)dismissUpdateModal()">
     <div class="modal-card">
       <div class="modal-header-row">
         <div class="modal-title" id="updateModalMainTitle">发现新版本</div>
@@ -2345,6 +2369,6 @@
   <!-- 轻提示 -->
   <div class="toast-box" id="toastBox"></div>
 
-  <script src="app.js"></script>
+  <script src="app.js?v=0.0.2-r2"></script>
 </body>
 </html>

@@ -1,8 +1,8 @@
-const CACHE_NAME = 'StuPhoto-v0.0.2';
+const CACHE_NAME = 'StuPhoto-v0.0.2-r2';
 const ASSETS = [
   './',
   './index.html',
-  './app.js',
+  './app.js?v=0.0.2-r2',
   './manifest.json',
   './version.json',
   './icon.svg'
@@ -29,18 +29,22 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
 
   const url = req.url;
-  // 版本检查请求直连网络，不走缓存
   if (url.includes('version.json') || url.includes('api.github.com') || url.includes('raw.githubusercontent.com')) {
     return;
   }
 
-  // 仅缓存同源静态资源
   const reqOrigin = new URL(url).origin;
   if (reqOrigin !== self.location.origin) {
     return;
   }
 
-  if (req.mode === 'navigate' || url.endsWith('.html') || url.endsWith('/')) {
+  // HTML 与 JS 均采用 Network-First（网络优先，离线回退缓存），彻底避免旧版代码被缓存锁死
+  const isCodeOrDoc = req.mode === 'navigate'
+    || /\.html?(?:\?|$)/i.test(url)
+    || /\.js(?:\?|$)/i.test(url)
+    || url.endsWith('/');
+
+  if (isCodeOrDoc) {
     event.respondWith(
       fetch(req).then((networkRes) => {
         if (networkRes && networkRes.status === 200) {
@@ -48,7 +52,7 @@ self.addEventListener('fetch', (event) => {
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }
         return networkRes;
-      }).catch(() => caches.match(req).then((cached) => cached || caches.match('./index.html')))
+      }).catch(() => caches.match(req).then((cached) => cached || (req.mode === 'navigate' ? caches.match('./index.html') : undefined)))
     );
     return;
   }

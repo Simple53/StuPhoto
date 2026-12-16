@@ -6,6 +6,7 @@
   'use strict';
 
   const APP_VERSION = '0.0.2';
+  const BUILD_REVISION = '0.0.2-r2';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const STORAGE_KEY_CONFIG = 'StuPhoto_config_v1';
   const STORAGE_KEY_USER = 'StuPhoto_userStore_v1';
@@ -814,16 +815,19 @@
       panel.style.display = 'none';
       return;
     }
-    // 支持空格/逗号分隔的多关键词组合搜索（学号、手机号、姓名、拼音及全部扩展列）
+    // 支持空格/逗号分隔的多关键词组合搜索（学号、手机号、姓名、拼音及全部扩展列，兼容手机号横杠/空格）
     const tokens = raw.split(/[\s,，、;；]+/).filter(Boolean);
     const hits = allStudents.filter(s => {
       const parts = [];
       Object.entries(s).forEach(([k, v]) => {
         if (k === 'photo' || v == null) return;
-        parts.push(String(v));
+        const str = String(v);
+        parts.push(str);
+        const compact = str.replace(/[\s\-_()（）]+/g, '');
+        if (compact !== str) parts.push(compact);
       });
       const blob = parts.join(' ').toLowerCase();
-      return tokens.every(tok => blob.includes(tok));
+      return tokens.every(tok => blob.includes(tok) || blob.includes(tok.replace(/[\s\-_]+/g, '')));
     }).slice(0, 30);
 
     panel.style.display = 'block';
@@ -876,20 +880,53 @@
       if (val) rows.push({ label: k, val, isWarn: false });
     });
 
-    const rowsHtml = rows.map(r => `
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;padding:8px 0;border-bottom:1px solid var(--border);font-size:13px;">
-        <span style="color:var(--text-sub);font-weight:700;flex-shrink:0;">${escapeHtml(r.label)}</span>
-        <span style="font-weight:800;text-align:right;word-break:break-all;${r.isWarn ? 'color:var(--wrong);background:var(--wrong-bg);padding:2px 8px;border-radius:5px;' : 'color:var(--text-main);'}">${escapeHtml(r.val)}</span>
-      </div>
-    `).join('');
+    const rowsHtml = rows.map(r => {
+      const safeLabel = escapeHtml(r.label).replace(/'/g, "\\'");
+      const safeVal = escapeHtml(r.val).replace(/'/g, "\\'");
+      return `
+        <div class="copyable-field-row" onclick="copyFieldValue('${safeLabel}', '${safeVal}')" title="点击或长按复制">
+          <span style="color:var(--text-sub);font-weight:700;flex-shrink:0;">${escapeHtml(r.label)}</span>
+          <span class="copyable-field-val" style="${r.isWarn ? 'color:var(--wrong);background:var(--wrong-bg);padding:2px 8px;border-radius:5px;' : 'color:var(--text-main);'}">${escapeHtml(r.val)}</span>
+        </div>
+      `;
+    }).join('');
 
     document.getElementById('studentDetailModalBody').innerHTML = `
-      <div style="display:flex;justify-content:center;margin-bottom:10px;">${photoHtml}</div>
+      <div style="display:flex;justify-content:center;margin-bottom:8px;">${photoHtml}</div>
+      <div style="text-align:center;font-size:11px;color:var(--text-muted);margin-bottom:6px;">提示：点击或长按任意字段均可复制内容</div>
       <div>${rowsHtml}</div>
     `;
     const favBtn = document.getElementById('btnDetailToggleFav');
     if (favBtn) favBtn.textContent = userStore.favorites[sid] ? '取消收藏' : '收藏学生';
     openModal('studentDetailModal');
+  }
+
+  function copyFieldValue(label, val) {
+    const text = String(val || '');
+    if (!text) return;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(() => {
+        showToast(`已复制${label}：${text}`);
+      }).catch(() => fallbackCopyText(label, text));
+    } else {
+      fallbackCopyText(label, text);
+    }
+  }
+
+  function fallbackCopyText(label, text) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      document.execCommand('copy');
+      document.body.removeChild(ta);
+      showToast(`已复制${label}：${text}`);
+    } catch (e) {
+      showToast(`请长按选中复制：${text}`);
+    }
   }
 
   function toggleFavoriteFromDetail() {
@@ -1549,49 +1586,47 @@
     redrawHandwrite(canvas, hw.strokes);
 
     let current = null;
-    const activePointers = new Map();
     let isTwoFingerScrolling = false;
     let lastTwoFingerMidY = 0;
+    let mouseDrawing = false;
 
-    const pos = (e) => {
+    const getCanvasPos = (clientX, clientY) => {
       const r = canvas.getBoundingClientRect();
-      return { x: e.clientX - r.left, y: e.clientY - r.top };
+      return { x: clientX - r.left, y: clientY - r.top };
     };
-    const getMidY = () => {
-      let sum = 0;
-      activePointers.forEach(p => { sum += p.clientY; });
-      return activePointers.size ? sum / activePointers.size : 0;
-    };
+    const getTouchMidY = (touches) => (touches[0].clientY + touches[1].clientY) / 2;
 
-    canvas.addEventListener('pointerdown', (e) => {
+    // 移动端原生 TouchEvent：单指书写，双指上下滑动流畅滚动页面（兼容 iOS Safari / Android WebView）
+    canvas.addEventListener('touchstart', (e) => {
       e.preventDefault();
-      activePointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
-      try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
-
-      if (activePointers.size >= 2) {
-        // 切换为双指滚动页面，撤回刚误触的短笔画
-        if (current && current.length <= 4 && hw.strokes[hw.strokes.length - 1] === current) {
+      if (e.touches.length >= 2) {
+        if (current && current.length <= 5 && hw.strokes[hw.strokes.length - 1] === current) {
           hw.strokes.pop();
           redrawHandwrite(canvas, hw.strokes);
         }
         current = null;
         isTwoFingerScrolling = true;
-        lastTwoFingerMidY = getMidY();
+        lastTwoFingerMidY = getTouchMidY(e.touches);
         return;
       }
-
-      isTwoFingerScrolling = false;
-      current = [pos(e)];
-      hw.strokes.push(current);
-      redrawHandwrite(canvas, hw.strokes);
-    });
-
-    canvas.addEventListener('pointermove', (e) => {
-      if (activePointers.has(e.pointerId)) {
-        activePointers.set(e.pointerId, { clientX: e.clientX, clientY: e.clientY });
+      if (e.touches.length === 1) {
+        isTwoFingerScrolling = false;
+        const t = e.touches[0];
+        current = [getCanvasPos(t.clientX, t.clientY)];
+        hw.strokes.push(current);
+        redrawHandwrite(canvas, hw.strokes);
       }
-      if (isTwoFingerScrolling || activePointers.size >= 2) {
-        const midY = getMidY();
+    }, { passive: false });
+
+    canvas.addEventListener('touchmove', (e) => {
+      e.preventDefault();
+      if (e.touches.length >= 2) {
+        const midY = getTouchMidY(e.touches);
+        if (!isTwoFingerScrolling) {
+          isTwoFingerScrolling = true;
+          lastTwoFingerMidY = midY;
+          return;
+        }
         const dy = midY - lastTwoFingerMidY;
         lastTwoFingerMidY = midY;
         const scrollBody = document.getElementById('quizScrollBody');
@@ -1600,18 +1635,35 @@
         }
         return;
       }
-      if (!current) return;
-      current.push(pos(e));
+      if (isTwoFingerScrolling || !current || e.touches.length !== 1) return;
+      const t = e.touches[0];
+      current.push(getCanvasPos(t.clientX, t.clientY));
+      redrawHandwrite(canvas, hw.strokes);
+    }, { passive: false });
+
+    const onTouchEnd = (e) => {
+      if (e.touches.length < 2) isTwoFingerScrolling = false;
+      if (e.touches.length === 0) current = null;
+    };
+    canvas.addEventListener('touchend', onTouchEnd, { passive: true });
+    canvas.addEventListener('touchcancel', onTouchEnd, { passive: true });
+
+    // 桌面端鼠标书写支持
+    canvas.addEventListener('mousedown', (e) => {
+      if (e.button !== 0) return;
+      mouseDrawing = true;
+      current = [getCanvasPos(e.clientX, e.clientY)];
+      hw.strokes.push(current);
       redrawHandwrite(canvas, hw.strokes);
     });
-
-    const end = (e) => {
-      activePointers.delete(e.pointerId);
-      if (activePointers.size < 2) isTwoFingerScrolling = false;
-      if (activePointers.size === 0) current = null;
-    };
-    canvas.addEventListener('pointerup', end);
-    canvas.addEventListener('pointercancel', end);
+    canvas.addEventListener('mousemove', (e) => {
+      if (!mouseDrawing || !current) return;
+      current.push(getCanvasPos(e.clientX, e.clientY));
+      redrawHandwrite(canvas, hw.strokes);
+    });
+    const onMouseEnd = () => { mouseDrawing = false; current = null; };
+    canvas.addEventListener('mouseup', onMouseEnd);
+    canvas.addEventListener('mouseleave', onMouseEnd);
   }
 
   function undoHandwriteStroke() {
@@ -3542,6 +3594,7 @@
 
   function openUpdateModal() {
     if (!latestReleaseInfo) return;
+    window.__isPostUpdateModal = false;
     const curVer = getEffectiveAppVersion();
     document.getElementById('updateModalMainTitle').textContent = '发现新版本';
     document.getElementById('updateModalNewTag').textContent = `v${latestReleaseInfo.version}`;
@@ -3554,34 +3607,31 @@
     document.getElementById('apkDownloadProgressWrap').style.display = 'none';
     document.getElementById('btnUpdateAccelerated').style.display = 'inline-flex';
     document.getElementById('btnUpdateDirect').style.display = 'inline-flex';
-    document.getElementById('btnUpdateDismiss').textContent = '稍后再说';
+    const dismissBtn = document.getElementById('btnUpdateDismiss');
+    dismissBtn.classList.remove('primary');
+    dismissBtn.textContent = '稍后再说';
     openModal('appUpdateModal');
   }
 
   async function checkAndShowPostUpdateChangelog() {
     const curVer = getEffectiveAppVersion();
-    const seenKey = 'StuPhoto_last_seen_version';
-    let lastSeenVer = '';
-    try { lastSeenVer = localStorage.getItem(seenKey) || ''; } catch (e) {}
-    const hasExisting = allStudents.length > 0 || hasAnyUserProgress();
+    const seenRevKey = 'StuPhoto_last_seen_rev';
+    let lastSeenRev = '';
+    try { lastSeenRev = localStorage.getItem(seenRevKey) || ''; } catch (e) {}
 
-    if (lastSeenVer === curVer) return;
-    try { localStorage.setItem(seenKey, curVer); } catch (e) {}
-
-    // 老版本升级用户或已有本地数据的设备，更新后弹窗提示本次更改内容
-    if (!lastSeenVer && !hasExisting) return;
+    if (lastSeenRev === BUILD_REVISION) return;
 
     let info = await fetchJsonWithTimeout(`./version.json?_t=${Date.now()}`, 3000);
-    if (!info || compareVersions(info.version, curVer) !== 0) {
+    if (!info || !info.changelog) {
       info = {
         version: curVer,
         releaseDate: '2026-12-16',
         changelog: [
-          '首页重构为「学情考核」极简单行卡片与精简快捷入口，并将「开启新一轮」移至首页最下方',
-          '搜索支持学号、手机号、姓名多关键词组合检索，点击直接弹窗显示学生全部信息',
-          '新增手写模式（支持双指上下滑动滚动页面 + 离线拼音提示）、相似模拟姓名、一轮统一交卷与答题卡直接交卷',
-          '修复做题选答跳回顶部照片问题并新增「反复强化」开关；统计页升级为月历热力图与 10 人考核预估分',
-          '设置页升级为响应式直角主从布局（手机竖排二级页 / 电脑左栏右内容），支持自动检查更新与重传数据差异保护'
+          '首页重构为「学情考核」极简单行卡片（右侧保留继续练习），移除当前库横幅，并将「开启新一轮」移至最下方',
+          '搜索支持学号、手机号、姓名多关键词组合检索，点击直接弹窗显示全部信息且支持长按/点击复制',
+          '手写模式支持单指书写与双指上下滑动滚动页面，并支持离线拼音提示防生僻字',
+          '修复做题选答跳回顶部照片问题并新增「反复强化」开关；支持一轮统一交卷与答题卡直接交卷（含漏答提醒）',
+          '统计页升级为月历热力图（显示日期与当日题数）；设置页改为响应式直角主从布局，支持自动更新与重传数据差异保护'
         ]
       };
     }
@@ -3589,6 +3639,7 @@
   }
 
   function openPostUpdateChangelogModal(info) {
+    window.__isPostUpdateModal = true;
     const curVer = getEffectiveAppVersion();
     document.getElementById('updateModalMainTitle').textContent = '已更新至最新版本';
     document.getElementById('updateModalNewTag').textContent = `v${curVer}`;
@@ -3601,11 +3652,20 @@
     document.getElementById('apkDownloadProgressWrap').style.display = 'none';
     document.getElementById('btnUpdateAccelerated').style.display = 'none';
     document.getElementById('btnUpdateDirect').style.display = 'none';
-    document.getElementById('btnUpdateDismiss').textContent = '我知道了';
+    const dismissBtn = document.getElementById('btnUpdateDismiss');
+    dismissBtn.classList.add('primary');
+    dismissBtn.textContent = '确认';
     openModal('appUpdateModal');
   }
 
   function dismissUpdateModal() {
+    if (window.__isPostUpdateModal) {
+      try {
+        localStorage.setItem('StuPhoto_last_seen_rev', BUILD_REVISION);
+        localStorage.setItem('StuPhoto_last_seen_version', getEffectiveAppVersion());
+      } catch (e) {}
+      window.__isPostUpdateModal = false;
+    }
     closeModal('appUpdateModal');
   }
 
@@ -3720,6 +3780,7 @@
     collapseInlineSearch,
     handleInlineSearch,
     openStudentDetailModal,
+    copyFieldValue,
     toggleFavoriteFromDetail,
     openSingleStudentFlash,
     setPreferredStudyMode,
