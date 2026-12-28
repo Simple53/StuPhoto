@@ -1,8 +1,8 @@
-const CACHE_NAME = 'StuPhoto-v0.0.2-r4';
+const CACHE_NAME = 'StuPhoto-v0.0.2-r6';
 const ASSETS = [
   './',
   './index.html',
-  './app.js?v=0.0.2-r4',
+  './app.js?v=0.0.2-r6',
   './manifest.json',
   './version.json',
   './icon.svg'

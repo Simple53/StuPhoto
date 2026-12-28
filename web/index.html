@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
   <title>学情考核助手 - StuPhoto</title>
+  <meta name="referrer" content="no-referrer">
   <meta name="theme-color" content="#2563eb">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
@@ -1983,6 +1984,7 @@
       <div class="pane-section-header">
         <div class="pane-section-title">请销假 · 在校状态</div>
         <div style="display:flex;gap:6px;">
+          <button class="flat-btn sm soft" onclick="triggerManualLeaveSync()">手动同步</button>
           <button class="flat-btn sm" onclick="openLeaveConnectModal()">系统接入</button>
           <button class="flat-btn primary sm" onclick="openAddLeaveModal()">登记请假</button>
         </div>
@@ -2380,8 +2382,11 @@
 
       <!-- 模式 1：校方 EMAP 网页接入 -->
       <div id="leaveConnectPaneEmap" style="display:flex;flex-direction:column;gap:9px;">
-        <div class="card-desc">
-          校方请销假系统（<code>ehallapp.nnu.edu.cn</code>）需先在浏览器完成统一身份认证。可在此加密保存登录入口（含 <code>gid_</code> 参数），登录后用<strong>一键提取书签</strong>自动回传，或直接 <code>Ctrl+A / Ctrl+C</code> 粘贴表格内容导入。
+        <div style="padding:9px 10px;border-radius:8px;background:var(--primary-light);border:1px solid var(--primary-border);font-size:11.5px;color:var(--primary);line-height:1.6;">
+          <strong>3 步完成手动同步（已启用无 Referer 打开，杜绝 Illegal refferer）：</strong><br>
+          1. 点下方「打开校方页」并完成统一身份认证登录；<br>
+          2. 在校方请假/销假/查询列表页，按 <code>Ctrl+A</code> 全选、<code>Ctrl+C</code> 复制（或点提取书签）；<br>
+          3. 回到本页点 <strong>「从剪贴板一键同步」</strong> 或粘贴到下方文本框导入。
         </div>
         <div>
           <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">校方请销假入口地址（支持粘贴完整链接）</div>
@@ -2392,19 +2397,20 @@
           <input type="checkbox" id="leaveRememberEmap" checked>
         </label>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <button class="flat-btn primary sm" onclick="saveAndOpenEmapEntry()">加密保存并打开校方页 ↗</button>
-          <button class="flat-btn soft sm" onclick="copyEmapBookmarklet()">复制一键提取书签</button>
+          <button class="flat-btn primary sm" onclick="saveAndOpenEmapEntry()">无 Referer 打开校方页 ↗</button>
+          <button class="flat-btn soft sm" onclick="syncLeaveFromClipboard()">从剪贴板一键同步</button>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <button class="flat-btn sm" onclick="copyEmapBookmarklet()">复制一键提取书签</button>
+          <label class="flat-btn sm" style="cursor:pointer;">
+            <span>导入 CSV/JSON 文件</span>
+            <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
+          </label>
         </div>
         <div style="border-top:1px dashed var(--border);padding-top:9px;">
-          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">粘贴校方页面表格文本 / EMAP 提取 JSON</div>
-          <textarea id="leavePasteArea" rows="4" class="leave-input" style="resize:vertical;line-height:1.45;" placeholder="在校方请假审核/销假审核/查询统计页全选复制表格，或点击提取书签后粘贴到此处..."></textarea>
-          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;margin-top:7px;">
-            <button class="flat-btn primary sm" onclick="importPastedLeaveContent()">智能解析并导入</button>
-            <label class="flat-btn sm" style="cursor:pointer;">
-              <span>导入 CSV/JSON 文件</span>
-              <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
-            </label>
-          </div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">或直接粘贴校方页面表格文本 / EMAP JSON</div>
+          <textarea id="leavePasteArea" rows="4" class="leave-input" style="resize:vertical;line-height:1.45;" placeholder="在校方请假审核/销假审核/查询统计页全选复制表格后粘贴到此处..."></textarea>
+          <button class="flat-btn primary sm" style="width:100%;margin-top:7px;" onclick="importPastedLeaveContent()">智能解析并导入</button>
         </div>
       </div>
 
@@ -2658,6 +2664,6 @@
   <!-- 轻提示 -->
   <div class="toast-box" id="toastBox"></div>
 
-  <script src="app.js?v=0.0.2-r4"></script>
+  <script src="app.js?v=0.0.2-r6"></script>
 </body>
 </html>

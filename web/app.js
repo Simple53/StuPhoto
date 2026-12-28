@@ -6,7 +6,7 @@
   'use strict';
 
   const APP_VERSION = '0.0.2';
-  const BUILD_REVISION = '0.0.2-r4';
+  const BUILD_REVISION = '0.0.2-r6';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2870,6 +2870,16 @@
     openModal('leaveConnectModal');
   }
 
+  function openUrlNoReferrer(url) {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  }
+
   async function saveAndOpenEmapEntry() {
     const rawUrl = String(document.getElementById('leaveEmapEntryUrl').value || '').trim() || DEFAULT_NNU_EMAP_URL;
     try {
@@ -2891,13 +2901,72 @@
         showToast(err.message, 2800);
       }
     }
-    window.open(leaveEmapEntryUrl, '_blank');
-    document.getElementById('leaveGwTestResult').innerHTML = `<span style="color:var(--primary);">已打开校方请销假页面：完成登录后，点击提取书签或全选复制表格粘贴到上方即可同步。</span>`;
+    // 使用 rel="noopener noreferrer" 打开，彻底不携带 Referer 请求头，避免 EMAP 报 Illegal refferer
+    openUrlNoReferrer(leaveEmapEntryUrl);
+    document.getElementById('leaveGwTestResult').innerHTML =
+      `<span style="color:var(--primary);font-weight:700;">已无 Referer 打开校方请销假页！</span><br>登录并打开列表后，按 <strong>Ctrl+A、Ctrl+C</strong> 复制表格（或点提取书签），再回到这里点 <strong>「从剪贴板一键同步」</strong>。`;
+  }
+
+  async function syncLeaveFromClipboard() {
+    const resEl = document.getElementById('leaveGwTestResult');
+    if (!navigator.clipboard || !navigator.clipboard.readText) {
+      openLeaveConnectModal();
+      showToast('当前环境不支持自动读取剪贴板，请直接粘贴到文本框中点击导入', 3000);
+      return;
+    }
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text || !text.trim()) {
+        openLeaveConnectModal();
+        showToast('剪贴板为空，请先在校方请销假列表页全选复制表格', 3000);
+        return;
+      }
+      const parsed = parseExternalEmapPayload(text);
+      const stats = await mergeLeaveRecords(parsed);
+      leaveLastSyncText = `手动同步 ${new Date().toLocaleTimeString().slice(0, 5)}`;
+      if (resEl) {
+        resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">同步成功：新增 ${stats.added} 条，更新 ${stats.updated} 条（共 ${stats.total} 条）</span>`;
+      }
+      showToast(`手动同步成功：新增 ${stats.added} 条，更新 ${stats.updated} 条`, 2800);
+      renderLeavePane();
+      renderHomePane();
+    } catch (err) {
+      openLeaveConnectModal();
+      const msg = err && err.name === 'NotAllowedError'
+        ? '浏览器未授予剪贴板读取权限，请直接粘贴到下方文本框点「智能解析并导入」'
+        : `解析失败：${err.message || '请先在校方页面全选复制表格'}`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(msg)}</span>`;
+      showToast(msg, 3200);
+    }
+  }
+
+  function triggerManualLeaveSync() {
+    if (leaveConnectMode === 'gateway' && appConfig.leaveGateway && appConfig.leaveGateway.baseUrl) {
+      syncLeaveFromGateway(true);
+      return;
+    }
+    openLeaveConnectModal();
+    document.getElementById('leaveGwTestResult').innerHTML =
+      `<span style="color:var(--primary);">若已复制校方表格或点了提取书签，请直接点击 <strong>「从剪贴板一键同步」</strong>，或粘贴到下方文本框导入。</span>`;
+  }
+
+  function normalizeEmapStatus(rawLabel, route = '', flowStatus = '', leaveStatusDisplay = '') {
+    const s = String(rawLabel || '').trim();
+    const isReturnRoute = route === '#/reviewxj';
+    if (s.includes('已销假')) return '已销假';
+    if (s.includes('待销假')) return '待销假';
+    if (s.includes('已驳回') || s.includes('未通过') || s.includes('已退回') || s.includes('已撤回') || s.includes('驳回')) return '已驳回';
+    if (s.includes('请假中') || s.includes('已离校')) return '请假中';
+    if (isReturnRoute && (String(flowStatus) === '1' || s.includes('审核中') || s.includes('待办'))) return '待销假';
+    if (s.includes('审核中') || s.includes('待审批') || s.includes('待审核') || s.includes('待办')) return '待审批';
+    if (s.includes('已批准') || s.includes('已通过') || s.includes('审核通过') || s.includes('已完成') || s.includes('已结束') || s === '通过') return '已批准';
+    if (String(leaveStatusDisplay).trim() === '是') return '已销假';
+    return s || '校方状态未知';
   }
 
   function buildEmapBookmarklet() {
     const origin = (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : '';
-    const code = `(()=>{try{var $=window.$,t=$&&$("#emapdatatable"),rows=[];if(t&&t.length){rows=t.data("jqxGrid")?t.jqxGrid("getrows"):t.data("jqxDataTable")?t.jqxDataTable("getRows"):t.emapdatatable?t.emapdatatable("tableRows"):[]}if(!rows||!rows.length){rows=Array.from(document.querySelectorAll("table tbody tr")).map(function(tr,i){var cs=Array.from(tr.querySelectorAll("td")).map(function(td){return td.innerText.trim()}).filter(Boolean);return{WID:"dom-"+i,USER_ID:cs[0]||("u-"+i),USER_NAME:cs.find(function(c){return /^[\\u4e00-\\u9fa5]{2,5}$/.test(c)})||cs[0]||"",XSBH:(cs.join(" ").match(/\\b\\d{8,14}\\b/)||[""])[0],FLOWSTATUS_DISPLAY:cs.find(function(c){return /^(待审批|已批准|请假中|待销假|已销假|已驳回)$/.test(c)}),REASON:cs.join(" ").slice(0,80)}})}rows=rows.map(function(r){var row={};["WID","USER_ID","USER_NAME","XSBH","FLOWSTATUS","FLOWSTATUS_DISPLAY","LEAVE_TIME","RETURN_TIME","REASON","OUT_PLACE","DESTINATION","LEAVE_TYPE","TUTOR_NAME"].forEach(function(k){if(typeof r[k]==="string"||typeof r[k]==="number")row[k]=r[k]});return row});var data={type:"SC_NNU_SYNC",route:location.hash.split("?")[0],records:rows};var payload=JSON.stringify(data);if(window.opener&&${JSON.stringify(Boolean(origin))}){window.opener.postMessage(data,${JSON.stringify(origin)});}navigator.clipboard.writeText(payload).then(function(){alert("已提取并复制 "+rows.length+" 条请销假记录，请返回学情考核助手查看。")},function(){alert("已提取 "+rows.length+" 条，请手动复制表格。")})}catch(e){alert("提取失败："+e.message)}})();`;
+    const code = `(()=>{try{var $=window.jQuery||window.$,t=$&&$("#emapdatatable"),rows=[];if(t&&t.length){if(typeof t.jqxDataTable==="function"){try{rows=t.jqxDataTable("getRows")||[]}catch(e){}}if((!rows||!rows.length)&&typeof t.jqxGrid==="function"){try{rows=t.jqxGrid("getrows")||[]}catch(e){}}if((!rows||!rows.length)&&typeof t.emapdatatable==="function"){try{rows=t.emapdatatable("tableRows")||[]}catch(e){}}}if(!rows||!rows.length){rows=Array.from(document.querySelectorAll("table tbody tr")).map(function(tr,i){var cs=Array.from(tr.querySelectorAll("td")).map(function(td){return td.innerText.trim()}).filter(Boolean);var idIdx=cs.findIndex(function(c){return /^\\d{8,14}$/.test(c)});var sid=idIdx>=0?cs[idIdx]:((cs.join(" ").match(/\\b\\d{8,14}\\b/)||[""])[0]);var sname=(idIdx>=0&&cs[idIdx+1]&&/^[\\u4e00-\\u9fa5·]{2,8}$/.test(cs[idIdx+1]))?cs[idIdx+1]:"";return{WID:"dom-"+i,USER_ID:sid||("u-"+i),USER_NAME:sname,FLOWSTATUSNAME:cs.find(function(c){return /^(审核中|待审批|已批准|请假中|待销假|已销假|已驳回|已通过|已完成)$/.test(c)})||"",REASON:cs.join(" ").slice(0,120)}})}var keys=["WID","USER_ID","USER_NAME","XSBH","FLOWSTATUS","FLOWSTATUS_DISPLAY","FLOWSTATUSNAME","FLOW_STATUS","TASKSTATUS","TASKSTATUSNAME","NODENAME","LEAVE_STATUS","LEAVE_STATUS_DISPLAY","LEAVE_TIME","RETURN_TIME","LEAVE_LEN","REASON","OUT_PLACE","DESTINATION","DES_PROVINCE_DISPLAY","DES_CITY_DISPLAY","DES_COUNTY_DISPLAY","DES_DEATIL","LEAVE_TYPE","LEAVE_TYPE_DISPLAY","TUTOR_NAME"];rows=rows.map(function(r){var row={};keys.forEach(function(k){if(typeof r[k]==="string"||typeof r[k]==="number")row[k]=r[k]});return row});var data={type:"SC_NNU_SYNC",route:location.hash.split("?")[0],records:rows};var payload=JSON.stringify(data);if(window.opener&&${JSON.stringify(Boolean(origin))}){window.opener.postMessage(data,${JSON.stringify(origin)});}navigator.clipboard.writeText(payload).then(function(){alert("已提取并复制 "+rows.length+" 条请销假记录，请返回学情考核助手点击「从剪贴板一键同步」。")},function(){alert("已提取 "+rows.length+" 条，请手动复制表格。")})}catch(e){alert("提取失败："+e.message)}})();`;
     return 'javascript:' + encodeURIComponent(code);
   }
 
@@ -2924,25 +2993,41 @@
       }
       // 纯文本表格智能识别（适配在 EMAP 页面 Ctrl+A / Ctrl+C 粘贴）
       const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const nonNameRe = /^(操作|审核|详情|查看|同意|驳回|退回|取消|删除|编辑|销假|待审批|审核中|待审核|待办|已销假|待销假|请假中|已批准|已通过|审核通过|已完成|已驳回|事假|病假|公假|其他|男|女|是|否|无|中国|辅导员审核|学院审核)$/;
       const parsed = [];
       for (let i = 0; i < lines.length; i++) {
         const line = lines[i];
         if (/^(序号|学号|姓名|学院|请假|操作)/.test(line) && !/\d{8,}/.test(line)) continue;
         const cols = line.split(/\t+|\s{2,}/).map(s => s.trim()).filter(Boolean);
-        const stuNumMatch = line.match(/\b\d{8,14}\b/);
+        const stuColIdx = cols.findIndex(c => /^\d{8,14}$/.test(c));
+        const stuNumMatch = stuColIdx >= 0 ? [cols[stuColIdx]] : line.match(/\b\d{8,14}\b/);
         const timeMatches = line.match(/\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?/g) || [];
         if (!stuNumMatch && timeMatches.length < 1 && cols.length < 3) continue;
-        const nameCandidate = cols.find(c => /^[\u4e00-\u9fa5]{2,5}$/.test(c) && !/待销假|已销假|请假中|待审批|事假|病假|公假/.test(c)) || '';
+        // 优先取学号紧邻的下一列作为姓名（EMAP 标准列顺序：学号 -> 姓名 -> 性别）
+        let nameCandidate = '';
+        if (stuColIdx >= 0 && cols[stuColIdx + 1] && /^[\u4e00-\u9fa5·]{2,8}$/.test(cols[stuColIdx + 1]) && !nonNameRe.test(cols[stuColIdx + 1])) {
+          nameCandidate = cols[stuColIdx + 1];
+        } else {
+          nameCandidate = cols.find(c => /^[\u4e00-\u9fa5·]{2,5}$/.test(c) && !nonNameRe.test(c) && !/(学院|专业|省|市|区|县)$/.test(c)) || '';
+        }
         if (!nameCandidate && !stuNumMatch) continue;
-        const status = /已销假/.test(line) ? '已销假'
-          : /待审批/.test(line) ? '待审批'
-          : /已驳回/.test(line) ? '已驳回'
-          : /请假中/.test(line) ? '请假中'
-          : /待销假/.test(line) ? '待销假'
-          : /已批准|已通过|审核通过/.test(line) ? '已批准'
-          : '校方状态未知';
+        const statusHit = line.match(/已销假|待销假|已驳回|未通过|已退回|已撤回|请假中|已离校|审核中|待审批|待审核|待办|已批准|已通过|审核通过|已完成|已结束/);
+        const status = normalizeEmapStatus(statusHit ? statusHit[0] : '');
         const leaveType = /病假/.test(line) ? '病假' : (/公假/.test(line) ? '公假' : (/事假/.test(line) ? '事假' : '其他'));
-        const summary = cols.find(c => c.length >= 3 && c !== nameCandidate && !c.includes(stuNumMatch?.[0] || '___') && !/^\d{4}[-/]/.test(c) && !/^(待销假|已销假|请假中|待审批|已批准|事假|病假|公假|同意|销假|详情)$/.test(c)) || '';
+        // 提取目的地（省/市/区县）与事由，过滤 32 位主键与按钮词
+        const destParts = cols.filter(c => /(省|市|区|县|自治区|特别行政区)$/.test(c) && c.length <= 12);
+        const destination = Array.from(new Set(destParts)).slice(0, 3).join('');
+        const summary = cols.find(c =>
+          c.length >= 2
+          && c !== nameCandidate
+          && c !== stuNumMatch?.[0]
+          && !/^[a-f0-9]{24,}$/i.test(c)
+          && !/^\d{6,}$/.test(c)
+          && !/^\d{4}[-/]/.test(c)
+          && !nonNameRe.test(c)
+          && !destParts.includes(c)
+          && !/(学院|校区|宿舍)$/.test(c)
+        ) || '';
         parsed.push({
           id: `emap_txt_${stuNumMatch?.[0] || nameCandidate}_${timeMatches[0] || i}`,
           studentNumber: stuNumMatch?.[0] || '',
@@ -2951,6 +3036,7 @@
           leaveType,
           startAt: (timeMatches[0] || '').replace(/\//g, '-').replace(' ', 'T').slice(0, 16),
           endAt: (timeMatches[1] || timeMatches[0] || '').replace(/\//g, '-').replace(' ', 'T').slice(0, 16),
+          destination,
           summary,
           source: 'emap'
         });
@@ -2960,22 +3046,22 @@
     }
 
     if (!Array.isArray(rawRows) || !rawRows.length) throw new Error('未找到有效的 records / rows 记录数组');
-    const isReturnRoute = route === '#/reviewxj';
     return rawRows.map((r, idx) => {
       if (r.WID || r.USER_ID || r.USER_NAME || r.XSBH) {
-        const rawLabel = String(r.FLOWSTATUS_DISPLAY || r.status || '').trim();
-        const st = ['待审批', '已批准', '请假中', '待销假', '已销假', '已驳回'].includes(rawLabel)
-          ? rawLabel
-          : (isReturnRoute && String(r.FLOWSTATUS) === '1' ? '待销假' : (rawLabel || '校方状态未知'));
+        const rawLabel = String(r.FLOWSTATUSNAME || r.FLOWSTATUS_DISPLAY || r.TASKSTATUSNAME || r.status || '').trim();
+        const st = normalizeEmapStatus(rawLabel, route, r.FLOWSTATUS, r.LEAVE_STATUS_DISPLAY);
+        const dest = String(r.OUT_PLACE || r.DESTINATION || r.destination || '').trim()
+          || [r.DES_PROVINCE_DISPLAY, r.DES_CITY_DISPLAY, r.DES_COUNTY_DISPLAY, r.DES_DEATIL]
+            .map(v => String(v || '').trim()).filter(Boolean).join('');
         return {
           id: String(r.WID || r.id || `emap_${idx}`),
           studentNumber: String(r.XSBH || r.USER_ID || r.studentNumber || ''),
           studentName: String(r.USER_NAME || r.studentName || ''),
           status: st,
-          leaveType: String(r.LEAVE_TYPE || r.leaveType || '事假'),
+          leaveType: String(r.LEAVE_TYPE_DISPLAY || r.LEAVE_TYPE || r.leaveType || '事假').trim() || '事假',
           startAt: String(r.LEAVE_TIME || r.startAt || ''),
           endAt: String(r.RETURN_TIME || r.endAt || ''),
-          destination: String(r.OUT_PLACE || r.DESTINATION || r.destination || ''),
+          destination: dest,
           summary: String(r.REASON || r.summary || ''),
           source: 'emap'
         };
@@ -4672,6 +4758,8 @@
     setLeaveFilter,
     switchLeaveConnectMode,
     openLeaveConnectModal,
+    triggerManualLeaveSync,
+    syncLeaveFromClipboard,
     saveAndOpenEmapEntry,
     copyEmapBookmarklet,
     importPastedLeaveContent,
