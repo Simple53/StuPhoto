@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import argparse
 import base64
+import concurrent.futures
 import ctypes
+import concurrent.futures
 import ctypes.wintypes
 import hashlib
 import http.server
@@ -633,81 +635,57 @@ class EmapSessionManager:
     def sync_all_leaves(
         self,
         student_ids: list[str] | None = None,
-        days: int = 60,
+        days: int = 90,
     ) -> dict[str, Any]:
         if not self.probe_logged_in(allow_cdp=True):
             raise PermissionError("LOGIN_REQUIRED")
 
-        # 1. 请假审核（全部待办）
-        review_rows = self._fetch_paginated(
-            "/qljfw/sys/emapflow/*default/index/queryUserTasks.do",
-            {
-                "taskType": "NOTEND",
-                "appName": EMAP_APP_NAME,
-                "module": "modules",
-                "page": "review",
-                "action": "getReviewData",
-                "*order": "-CREATED_AT",
-            },
-            data_key="queryUserTasks",
-            max_pages=10,
-        )
-
-        # 2. 销假审核（全部待销假）
-        return_rows = self._fetch_paginated(
-            "/qljfw/sys/emapflow/*default/index/queryUserTasks.do",
-            {
-                "taskType": "NOTEND",
-                "nodeId": "usertask1,usertask2,usertask3,usertask4",
-                "appName": EMAP_APP_NAME,
-                "module": "modules",
-                "page": "reviewxj",
-                "action": "getCancelReviewData",
-                "*order": "-CREATED_AT",
-            },
-            data_key="queryUserTasks",
-            max_pages=10,
-        )
-
-        # 3. 查询统计（若前端传入学生库学号，按每批 50 人精准拉取全量记录；否则拉取近期记录）
-        query_rows: list[dict[str, Any]] = []
+        t0 = time.time()
         clean_ids = [str(s).strip() for s in (student_ids or []) if str(s).strip()]
-        if clean_ids:
-            batch_size = 50
-            for i in range(0, len(clean_ids), batch_size):
-                batch = clean_ids[i : i + batch_size]
-                qs = json.dumps(
-                    [
-                        {
-                            "name": "USER_ID",
-                            "caption": "学号",
-                            "linkOpt": "AND",
-                            "builderList": "cbl_m_List",
-                            "builder": "m_value_equal",
-                            "value": ",".join(batch),
-                        }
-                    ],
-                    ensure_ascii=False,
-                )
-                rows = self._fetch_paginated(
-                    "/qljfw/sys/emapflow/*default/index/queryObserveUserTasks.do",
-                    {
-                        "taskType": "ALL_TASK",
-                        "nodeId": "",
-                        "appName": EMAP_APP_NAME,
-                        "page": "query",
-                        "action": "getQueryData",
-                        "*order": "-CREATED_AT",
-                        "querySetting": qs,
-                    },
-                    data_key="queryObserveUserTasks",
-                    max_pages=10,
-                )
-                query_rows.extend(rows)
-        else:
-            since = (datetime.now() - timedelta(days=max(7, min(days, 180)))).strftime("%Y-%m-%d")
+        since = (datetime.now() - timedelta(days=max(7, min(days, 365)))).strftime("%Y-%m-%d")
+
+        def _fetch_review() -> list[dict[str, Any]]:
+            return self._fetch_paginated(
+                "/qljfw/sys/emapflow/*default/index/queryUserTasks.do",
+                {
+                    "taskType": "NOTEND",
+                    "appName": EMAP_APP_NAME,
+                    "module": "modules",
+                    "page": "review",
+                    "action": "getReviewData",
+                    "*order": "-CREATED_AT",
+                },
+                data_key="queryUserTasks",
+                max_pages=5,
+            )
+
+        def _fetch_return() -> list[dict[str, Any]]:
+            return self._fetch_paginated(
+                "/qljfw/sys/emapflow/*default/index/queryUserTasks.do",
+                {
+                    "taskType": "NOTEND",
+                    "nodeId": "usertask1,usertask2,usertask3,usertask4",
+                    "appName": EMAP_APP_NAME,
+                    "module": "modules",
+                    "page": "reviewxj",
+                    "action": "getCancelReviewData",
+                    "*order": "-CREATED_AT",
+                },
+                data_key="queryUserTasks",
+                max_pages=5,
+            )
+
+        def _fetch_query_batch(batch: list[str]) -> list[dict[str, Any]]:
             qs = json.dumps(
                 [
+                    {
+                        "name": "USER_ID",
+                        "caption": "学号",
+                        "linkOpt": "AND",
+                        "builderList": "cbl_m_List",
+                        "builder": "m_value_equal",
+                        "value": ",".join(batch),
+                    },
                     {
                         "name": "RETURN_TIME",
                         "caption": "返校时间",
@@ -715,11 +693,11 @@ class EmapSessionManager:
                         "builderList": "cbl_Other",
                         "builder": "moreEqual",
                         "value": since,
-                    }
+                    },
                 ],
                 ensure_ascii=False,
             )
-            query_rows = self._fetch_paginated(
+            return self._fetch_paginated(
                 "/qljfw/sys/emapflow/*default/index/queryObserveUserTasks.do",
                 {
                     "taskType": "ALL_TASK",
@@ -733,6 +711,56 @@ class EmapSessionManager:
                 data_key="queryObserveUserTasks",
                 max_pages=3,
             )
+
+        def _fetch_query_recent() -> list[dict[str, Any]]:
+            qs = json.dumps(
+                [
+                    {
+                        "name": "RETURN_TIME",
+                        "caption": "返校时间",
+                        "linkOpt": "AND",
+                        "builderList": "cbl_Other",
+                        "builder": "moreEqual",
+                        "value": since,
+                    }
+                ],
+                ensure_ascii=False,
+            )
+            return self._fetch_paginated(
+                "/qljfw/sys/emapflow/*default/index/queryObserveUserTasks.do",
+                {
+                    "taskType": "ALL_TASK",
+                    "nodeId": "",
+                    "appName": EMAP_APP_NAME,
+                    "page": "query",
+                    "action": "getQueryData",
+                    "*order": "-CREATED_AT",
+                    "querySetting": qs,
+                },
+                data_key="queryObserveUserTasks",
+                max_pages=3,
+            )
+
+        review_rows: list[dict[str, Any]] = []
+        return_rows: list[dict[str, Any]] = []
+        query_rows: list[dict[str, Any]] = []
+
+        # 并发请求：请假审核 + 销假审核 + 查询统计各批次同时拉取（大幅缩短耗时，避免超时）
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            f_rev = pool.submit(_fetch_review)
+            f_ret = pool.submit(_fetch_return)
+            f_queries = []
+            if clean_ids:
+                batch_size = 50
+                for i in range(0, len(clean_ids), batch_size):
+                    f_queries.append(pool.submit(_fetch_query_batch, clean_ids[i : i + batch_size]))
+            else:
+                f_queries.append(pool.submit(_fetch_query_recent))
+
+            review_rows = f_rev.result()
+            return_rows = f_ret.result()
+            for fq in f_queries:
+                query_rows.extend(fq.result())
 
         # 去重合并：query 打底 -> review 覆盖 -> reviewxj 最高优先覆盖
         merged: dict[str, dict[str, Any]] = {}
@@ -751,6 +779,10 @@ class EmapSessionManager:
             key=lambda x: str(x.get("startAt") or ""),
             reverse=True,
         )
+        cost = round(time.time() - t0, 2)
+        print(
+            f"[StuPhoto Bridge] 同步完成 ({cost}s): 审核={len(review_rows)}, 销假={len(return_rows)}, 查询={len(query_rows)}, 合并={len(records)}"
+        )
         return {
             "records": records,
             "meta": {
@@ -760,6 +792,7 @@ class EmapSessionManager:
                 "totalMerged": len(records),
                 "filteredByRoster": bool(clean_ids),
                 "rosterSize": len(clean_ids),
+                "elapsedSec": cost,
                 "syncedAt": datetime.now().strftime("%H:%M:%S"),
             },
         }
@@ -785,13 +818,16 @@ def make_handler(manager: EmapSessionManager, bridge_token: str, port: int):
 
         def _send_json(self, obj: dict[str, Any], status: int = 200) -> None:
             data = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self._send_cors_headers()
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Cache-Control", "no-store")
-            self.send_header("Content-Length", str(len(data)))
-            self.end_headers()
-            self.wfile.write(data)
+            try:
+                self.send_response(status)
+                self._send_cors_headers()
+                self.send_header("Content-Type", "application/json; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            except (ConnectionAbortedError, ConnectionResetError, BrokenPipeError):
+                pass
 
         def _check_auth(self) -> bool:
             auth = self.headers.get("Authorization", "")
@@ -924,6 +960,7 @@ def make_handler(manager: EmapSessionManager, bridge_token: str, port: int):
                     401,
                 )
             except Exception as e:
+                print(f"[StuPhoto Bridge] 请求 {path} 失败: {type(e).__name__}: {e}", file=sys.stderr)
                 return self._send_json({"error": str(e)}, 502)
 
     return BridgeHandler

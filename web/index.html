@@ -2386,13 +2386,13 @@
         </div>
       </div>
 
-      <!-- 模式 1：全自动请求校方系统（无需复制表格） -->
+      <!-- 模式 1：全自动请求校方系统（手机 App 原生 / 浏览器扩展 / 本机连接器自动调度） -->
       <div id="leaveConnectPaneEmap" style="display:flex;flex-direction:column;gap:9px;">
-        <div style="padding:9px 10px;border-radius:8px;background:var(--primary-light);border:1px solid var(--primary-border);font-size:11.5px;color:var(--primary);line-height:1.6;">
-          <strong>全自动直连校方请销假接口（无需复制表格）：</strong><br>
-          1. 双击项目目录下的 <code>启动请销假自动同步.bat</code>（或运行 <code>uv run python tools/leave_bridge.py</code>）；<br>
-          2. 点下方 <strong>「打开校方登录」</strong> 完成统一身份认证（会话通过本机 DPAPI 加密保存，7 天免重登）；<br>
-          3. 点 <strong>「一键拉取全部记录」</strong>，自动分页请求请假审核、销假审核与查询统计全部记录。
+        <div id="leaveAutoGuideBox" style="padding:9px 10px;border-radius:8px;background:var(--primary-light);border:1px solid var(--primary-border);font-size:11.5px;color:var(--primary);line-height:1.6;">
+          <strong>全自动直连校方请销假接口（无需复制表格、无需开黑框）：</strong><br>
+          • <strong>电脑浏览器（推荐）</strong>：加载项目 <code>extension</code> 文件夹为 Edge/Chrome 扩展，直接复用本浏览器校方登录态；<br>
+          • <strong>手机 App</strong>：内置原生登录与直连同步，出门在外一键拉取；<br>
+          • <strong>备用</strong>：也可运行 <code>启动请销假自动同步.bat</code> 桥接。
         </div>
         <div>
           <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">校方请销假入口地址（默认已填好，一般无需修改）</div>
@@ -2673,6 +2673,6 @@
   <!-- 轻提示 -->
   <div class="toast-box" id="toastBox"></div>
 
-  <script src="app.js?v=0.0.2-r7"></script>
+  <script src="app.js?v=0.0.2-r8"></script>
 </body>
 </html>

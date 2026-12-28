@@ -160,6 +160,37 @@ public class MainActivity extends AppCompatActivity {
             }
 
             @android.webkit.JavascriptInterface
+            public boolean supportsNativeLeaveSync() {
+                return true;
+            }
+
+            @android.webkit.JavascriptInterface
+            public void checkSchoolLoginStatus() {
+                EmapSyncHelper.checkStatusAsync(json -> notifyJsCallback("onNativeLeaveStatus", json));
+            }
+
+            @android.webkit.JavascriptInterface
+            public void openSchoolLoginDialog(String entryUrl) {
+                EmapSyncHelper.showLoginDialog(MainActivity.this, entryUrl, () ->
+                        EmapSyncHelper.checkStatusAsync(json -> notifyJsCallback("onNativeLeaveLoginDone", json))
+                );
+            }
+
+            @android.webkit.JavascriptInterface
+            public void syncSchoolLeavesNative(String studentIdsJson, int days) {
+                EmapSyncHelper.syncAllLeavesAsync(studentIdsJson, days, json ->
+                        notifyJsCallback("onNativeLeaveSyncResult", json)
+                );
+            }
+
+            @android.webkit.JavascriptInterface
+            public void clearSchoolSession() {
+                EmapSyncHelper.clearCookies(() ->
+                        notifyJsCallback("onNativeLeaveStatus", "{\"ok\":true,\"online\":true,\"loggedIn\":false,\"mode\":\"android-native\"}")
+                );
+            }
+
+            @android.webkit.JavascriptInterface
             public void downloadAndInstallApk(String urlStr, String version) {
                 if (urlStr == null || urlStr.trim().isEmpty()) {
                     notifyUpdateProgress(-1, "下载地址为空");
@@ -372,6 +403,15 @@ public class MainActivity extends AppCompatActivity {
             if (mWebView != null) {
                 String safeMsg = JSONObject.quote(status != null ? status : "");
                 mWebView.evaluateJavascript("if (typeof window.onApkDownloadProgress === 'function') window.onApkDownloadProgress(" + percent + ", " + safeMsg + ");", null);
+            }
+        });
+    }
+
+    private void notifyJsCallback(String fnName, String jsonPayload) {
+        runOnUiThread(() -> {
+            if (mWebView != null) {
+                String safeJson = JSONObject.quote(jsonPayload != null ? jsonPayload : "{}");
+                mWebView.evaluateJavascript("if (typeof window." + fnName + " === 'function') window." + fnName + "(" + safeJson + ");", null);
             }
         });
     }

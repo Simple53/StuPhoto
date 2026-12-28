@@ -1,0 +1,29 @@
+{
+  "manifest_version": 3,
+  "name": "学情考核助手 · 请销假自动同步",
+  "version": "1.0.0",
+  "description": "直接复用浏览器校方登录态，一键自动拉取请假审核、销假审核与查询统计全部记录，无需启动本地服务或复制表格。",
+  "permissions": [
+    "cookies",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://ehallapp.nnu.edu.cn/*"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://simple53.github.io/*",
+        "http://127.0.0.1/*",
+        "http://localhost/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}
