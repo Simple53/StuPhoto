@@ -6,8 +6,11 @@
   'use strict';
 
   const APP_VERSION = '0.0.2';
-  const BUILD_REVISION = '0.0.2-r3';
+  const BUILD_REVISION = '0.0.2-r4';
   const GITHUB_REPO = 'Simple53/StuPhoto';
+  const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
+  const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
+  const AUTH_KEY_IDB_NAME = 'StuPhotoAuthKeyStore';
   const STORAGE_KEY_CONFIG = 'StuPhoto_config_v1';
   const STORAGE_KEY_USER = 'StuPhoto_userStore_v1';
   const STORAGE_KEY_SESSION_DRAFT = 'StuPhoto_activeSessionDraft_v1';
@@ -78,7 +81,10 @@
   let userStore = createEmptyUserStore();
 
   let leaveRecords = [];          // 持久化在 IndexedDB kv('leaveRecords')
-  let leaveSessionToken = '';     // 仅保留在当前会话内存，不落盘
+  let leaveSessionToken = '';     // 内存态网关 Token（可由 AES-GCM 加密持久化）
+  let leaveEmapEntryUrl = DEFAULT_NNU_EMAP_URL;
+  let leaveAuthSavedAt = '';
+  let leaveConnectMode = 'emap';  // 'emap' | 'gateway'
   let leaveSubView = 'presence';  // 'presence' | 'records'
   let leaveFilterKey = 'ALL';     // 'ALL' | '逾期待核' | '待核销' | '请假中' | '假期内' | '需核实' | '在校'
   let leaveLastSyncText = '';
@@ -2712,13 +2718,288 @@
     }
   }
 
+  // ==========================================================
+  // 设备级 AES-GCM-256 加密存储（不可导出密钥，绝不明文保存 Token / 入口参数）
+  // ==========================================================
+  function bytesToBase64(bytes) {
+    let bin = '';
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  function base64ToBytes(b64) {
+    const bin = atob(b64);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  }
+
+  function openAuthKeyDb() {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(AUTH_KEY_IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains('keys')) db.createObjectStore('keys');
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function getDeviceAesKey() {
+    if (!window.crypto || !window.crypto.subtle) return null;
+    try {
+      const db = await openAuthKeyDb();
+      try {
+        const existing = await new Promise((resolve, reject) => {
+          const tx = db.transaction('keys', 'readonly');
+          const req = tx.objectStore('keys').get('device-aes-gcm-v1');
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => reject(req.error);
+        });
+        if (existing) return existing;
+        const created = await window.crypto.subtle.generateKey(
+          { name: 'AES-GCM', length: 256 },
+          false,
+          ['encrypt', 'decrypt']
+        );
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction('keys', 'readwrite');
+          const req = tx.objectStore('keys').put(created, 'device-aes-gcm-v1');
+          req.onsuccess = () => resolve();
+          req.onerror = () => reject(req.error);
+        });
+        return created;
+      } finally {
+        db.close();
+      }
+    } catch (e) {
+      return null;
+    }
+  }
+
+  async function saveEncryptedLeaveAuth(payload) {
+    const key = await getDeviceAesKey();
+    if (!key) throw new Error('当前浏览器不支持 Web Crypto 加密（需 HTTPS 或 localhost）');
+    const iv = window.crypto.getRandomValues(new Uint8Array(12));
+    const encoded = new TextEncoder().encode(JSON.stringify(payload));
+    const cipherBuf = await window.crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, encoded);
+    const savedAt = new Date().toLocaleString();
+    const envelope = {
+      v: 1,
+      alg: 'AES-GCM',
+      iv: bytesToBase64(iv),
+      data: bytesToBase64(new Uint8Array(cipherBuf)),
+      savedAt
+    };
+    localStorage.setItem(STORAGE_KEY_LEAVE_AUTH_ENC, JSON.stringify(envelope));
+    leaveAuthSavedAt = savedAt;
+  }
+
+  async function loadEncryptedLeaveAuth() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_LEAVE_AUTH_ENC);
+      if (!raw) return null;
+      const env = JSON.parse(raw);
+      if (!env || env.alg !== 'AES-GCM' || !env.iv || !env.data) return null;
+      const key = await getDeviceAesKey();
+      if (!key) return null;
+      const plainBuf = await window.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: base64ToBytes(env.iv) },
+        key,
+        base64ToBytes(env.data)
+      );
+      const obj = JSON.parse(new TextDecoder().decode(plainBuf));
+      leaveAuthSavedAt = env.savedAt || '已保存';
+      if (obj.emapEntryUrl) leaveEmapEntryUrl = obj.emapEntryUrl;
+      if (obj.gatewayToken) leaveSessionToken = obj.gatewayToken;
+      return obj;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function updateLeaveCryptoStatusUI() {
+    const txt = document.getElementById('leaveCryptoStatusText');
+    const btn = document.getElementById('btnClearEncryptedLeaveAuth');
+    if (!txt || !btn) return;
+    let hasEnc = false;
+    try { hasEnc = !!localStorage.getItem(STORAGE_KEY_LEAVE_AUTH_ENC); } catch (e) {}
+    if (hasEnc) {
+      txt.innerHTML = `<strong style="color:var(--correct);">已通过 AES-GCM-256 加密保存</strong>（${escapeHtml(leaveAuthSavedAt || '本机密文')}）`;
+      btn.style.display = 'inline-flex';
+    } else {
+      txt.textContent = '本机未保存加密凭据（绝不明文存储 Token 或登录参数）';
+      btn.style.display = 'none';
+    }
+  }
+
+  function clearEncryptedLeaveCredentials() {
+    try { localStorage.removeItem(STORAGE_KEY_LEAVE_AUTH_ENC); } catch (e) {}
+    leaveSessionToken = '';
+    leaveEmapEntryUrl = DEFAULT_NNU_EMAP_URL;
+    leaveAuthSavedAt = '';
+    const emapEl = document.getElementById('leaveEmapEntryUrl');
+    if (emapEl) emapEl.value = DEFAULT_NNU_EMAP_URL;
+    const tokEl = document.getElementById('leaveGwToken');
+    if (tokEl) tokEl.value = '';
+    updateLeaveCryptoStatusUI();
+    showToast('已彻底删除本机加密保存的登录入口与 Token');
+  }
+
+  function switchLeaveConnectMode(mode) {
+    leaveConnectMode = mode === 'gateway' ? 'gateway' : 'emap';
+    document.getElementById('btnLeaveModeEmap')?.classList.toggle('active', leaveConnectMode === 'emap');
+    document.getElementById('btnLeaveModeGateway')?.classList.toggle('active', leaveConnectMode === 'gateway');
+    const pEmap = document.getElementById('leaveConnectPaneEmap');
+    const pGw = document.getElementById('leaveConnectPaneGateway');
+    if (pEmap) pEmap.style.display = leaveConnectMode === 'emap' ? 'flex' : 'none';
+    if (pGw) pGw.style.display = leaveConnectMode === 'gateway' ? 'flex' : 'none';
+  }
+
   function openLeaveConnectModal() {
     const gw = appConfig.leaveGateway || { baseUrl: '', listPath: '/leaves' };
+    document.getElementById('leaveEmapEntryUrl').value = leaveEmapEntryUrl || DEFAULT_NNU_EMAP_URL;
     document.getElementById('leaveGwBaseUrl').value = gw.baseUrl || '';
     document.getElementById('leaveGwListPath').value = gw.listPath || '/leaves';
     document.getElementById('leaveGwToken').value = leaveSessionToken || '';
+    document.getElementById('leavePasteArea').value = '';
     document.getElementById('leaveGwTestResult').textContent = '';
+    switchLeaveConnectMode(leaveConnectMode);
+    updateLeaveCryptoStatusUI();
     openModal('leaveConnectModal');
+  }
+
+  async function saveAndOpenEmapEntry() {
+    const rawUrl = String(document.getElementById('leaveEmapEntryUrl').value || '').trim() || DEFAULT_NNU_EMAP_URL;
+    try {
+      const u = new URL(rawUrl);
+      if (u.protocol !== 'https:' || u.username || u.password) {
+        throw new Error('校方入口必须为不含账号密码的 HTTPS 地址');
+      }
+    } catch (err) {
+      document.getElementById('leaveGwTestResult').innerHTML = `<span style="color:var(--wrong);">${escapeHtml(err.message)}</span>`;
+      return;
+    }
+    leaveEmapEntryUrl = rawUrl;
+    const remember = document.getElementById('leaveRememberEmap')?.checked;
+    if (remember) {
+      try {
+        await saveEncryptedLeaveAuth({ emapEntryUrl: leaveEmapEntryUrl, gatewayToken: leaveSessionToken });
+        updateLeaveCryptoStatusUI();
+      } catch (err) {
+        showToast(err.message, 2800);
+      }
+    }
+    window.open(leaveEmapEntryUrl, '_blank');
+    document.getElementById('leaveGwTestResult').innerHTML = `<span style="color:var(--primary);">已打开校方请销假页面：完成登录后，点击提取书签或全选复制表格粘贴到上方即可同步。</span>`;
+  }
+
+  function buildEmapBookmarklet() {
+    const origin = (location.protocol === 'http:' || location.protocol === 'https:') ? location.origin : '';
+    const code = `(()=>{try{var $=window.$,t=$&&$("#emapdatatable"),rows=[];if(t&&t.length){rows=t.data("jqxGrid")?t.jqxGrid("getrows"):t.data("jqxDataTable")?t.jqxDataTable("getRows"):t.emapdatatable?t.emapdatatable("tableRows"):[]}if(!rows||!rows.length){rows=Array.from(document.querySelectorAll("table tbody tr")).map(function(tr,i){var cs=Array.from(tr.querySelectorAll("td")).map(function(td){return td.innerText.trim()}).filter(Boolean);return{WID:"dom-"+i,USER_ID:cs[0]||("u-"+i),USER_NAME:cs.find(function(c){return /^[\\u4e00-\\u9fa5]{2,5}$/.test(c)})||cs[0]||"",XSBH:(cs.join(" ").match(/\\b\\d{8,14}\\b/)||[""])[0],FLOWSTATUS_DISPLAY:cs.find(function(c){return /^(待审批|已批准|请假中|待销假|已销假|已驳回)$/.test(c)}),REASON:cs.join(" ").slice(0,80)}})}rows=rows.map(function(r){var row={};["WID","USER_ID","USER_NAME","XSBH","FLOWSTATUS","FLOWSTATUS_DISPLAY","LEAVE_TIME","RETURN_TIME","REASON","OUT_PLACE","DESTINATION","LEAVE_TYPE","TUTOR_NAME"].forEach(function(k){if(typeof r[k]==="string"||typeof r[k]==="number")row[k]=r[k]});return row});var data={type:"SC_NNU_SYNC",route:location.hash.split("?")[0],records:rows};var payload=JSON.stringify(data);if(window.opener&&${JSON.stringify(Boolean(origin))}){window.opener.postMessage(data,${JSON.stringify(origin)});}navigator.clipboard.writeText(payload).then(function(){alert("已提取并复制 "+rows.length+" 条请销假记录，请返回学情考核助手查看。")},function(){alert("已提取 "+rows.length+" 条，请手动复制表格。")})}catch(e){alert("提取失败："+e.message)}})();`;
+    return 'javascript:' + encodeURIComponent(code);
+  }
+
+  function copyEmapBookmarklet() {
+    const code = buildEmapBookmarklet();
+    copyFieldValue('EMAP 一键提取书签（请添加为浏览器书签网址）', code);
+    document.getElementById('leaveGwTestResult').innerHTML =
+      `<span style="color:var(--correct);font-weight:700;">已复制提取书签代码！</span> 请在浏览器新建书签并将「网址」粘贴为刚复制的内容；打开已登录的校方请销假列表页点击该书签即可自动回传或复制数据。`;
+  }
+
+  function parseExternalEmapPayload(input) {
+    let rawRows = null;
+    let route = '';
+    if (typeof input === 'object' && input !== null) {
+      route = String(input.route || '');
+      rawRows = Array.isArray(input) ? input : (input.records || input.rows || input.datas?.rows || null);
+    } else {
+      const text = String(input || '').trim();
+      if (!text) throw new Error('请先粘贴校方请销假页面表格文本或 EMAP 提取 JSON');
+      if (text.startsWith('{') || text.startsWith('[')) {
+        try {
+          return parseExternalEmapPayload(JSON.parse(text));
+        } catch (e) {}
+      }
+      // 纯文本表格智能识别（适配在 EMAP 页面 Ctrl+A / Ctrl+C 粘贴）
+      const lines = text.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+      const parsed = [];
+      for (let i = 0; i < lines.length; i++) {
+        const line = lines[i];
+        if (/^(序号|学号|姓名|学院|请假|操作)/.test(line) && !/\d{8,}/.test(line)) continue;
+        const cols = line.split(/\t+|\s{2,}/).map(s => s.trim()).filter(Boolean);
+        const stuNumMatch = line.match(/\b\d{8,14}\b/);
+        const timeMatches = line.match(/\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?/g) || [];
+        if (!stuNumMatch && timeMatches.length < 1 && cols.length < 3) continue;
+        const nameCandidate = cols.find(c => /^[\u4e00-\u9fa5]{2,5}$/.test(c) && !/待销假|已销假|请假中|待审批|事假|病假|公假/.test(c)) || '';
+        if (!nameCandidate && !stuNumMatch) continue;
+        const status = /已销假/.test(line) ? '已销假'
+          : /待审批/.test(line) ? '待审批'
+          : /已驳回/.test(line) ? '已驳回'
+          : /请假中/.test(line) ? '请假中'
+          : /待销假/.test(line) ? '待销假'
+          : /已批准|已通过|审核通过/.test(line) ? '已批准'
+          : '校方状态未知';
+        const leaveType = /病假/.test(line) ? '病假' : (/公假/.test(line) ? '公假' : (/事假/.test(line) ? '事假' : '其他'));
+        const summary = cols.find(c => c.length >= 3 && c !== nameCandidate && !c.includes(stuNumMatch?.[0] || '___') && !/^\d{4}[-/]/.test(c) && !/^(待销假|已销假|请假中|待审批|已批准|事假|病假|公假|同意|销假|详情)$/.test(c)) || '';
+        parsed.push({
+          id: `emap_txt_${stuNumMatch?.[0] || nameCandidate}_${timeMatches[0] || i}`,
+          studentNumber: stuNumMatch?.[0] || '',
+          studentName: nameCandidate || '',
+          status,
+          leaveType,
+          startAt: (timeMatches[0] || '').replace(/\//g, '-').replace(' ', 'T').slice(0, 16),
+          endAt: (timeMatches[1] || timeMatches[0] || '').replace(/\//g, '-').replace(' ', 'T').slice(0, 16),
+          summary,
+          source: 'emap'
+        });
+      }
+      if (!parsed.length) throw new Error('未能从文本中识别出请销假表格行，请确保在校方列表页全选复制');
+      return parsed;
+    }
+
+    if (!Array.isArray(rawRows) || !rawRows.length) throw new Error('未找到有效的 records / rows 记录数组');
+    const isReturnRoute = route === '#/reviewxj';
+    return rawRows.map((r, idx) => {
+      if (r.WID || r.USER_ID || r.USER_NAME || r.XSBH) {
+        const rawLabel = String(r.FLOWSTATUS_DISPLAY || r.status || '').trim();
+        const st = ['待审批', '已批准', '请假中', '待销假', '已销假', '已驳回'].includes(rawLabel)
+          ? rawLabel
+          : (isReturnRoute && String(r.FLOWSTATUS) === '1' ? '待销假' : (rawLabel || '校方状态未知'));
+        return {
+          id: String(r.WID || r.id || `emap_${idx}`),
+          studentNumber: String(r.XSBH || r.USER_ID || r.studentNumber || ''),
+          studentName: String(r.USER_NAME || r.studentName || ''),
+          status: st,
+          leaveType: String(r.LEAVE_TYPE || r.leaveType || '事假'),
+          startAt: String(r.LEAVE_TIME || r.startAt || ''),
+          endAt: String(r.RETURN_TIME || r.endAt || ''),
+          destination: String(r.OUT_PLACE || r.DESTINATION || r.destination || ''),
+          summary: String(r.REASON || r.summary || ''),
+          source: 'emap'
+        };
+      }
+      return r;
+    });
+  }
+
+  async function importPastedLeaveContent() {
+    const raw = document.getElementById('leavePasteArea')?.value || '';
+    const resEl = document.getElementById('leaveGwTestResult');
+    try {
+      const parsed = parseExternalEmapPayload(raw);
+      const stats = await mergeLeaveRecords(parsed);
+      leaveLastSyncText = `EMAP同步 ${new Date().toLocaleTimeString().slice(0, 5)}`;
+      document.getElementById('leavePasteArea').value = '';
+      if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">导入成功：新增 ${stats.added} 条，更新 ${stats.updated} 条（共 ${stats.total} 条）</span>`;
+      showToast(`已导入 ${stats.added + stats.updated} 条校方请销假记录`);
+      renderLeavePane();
+      renderHomePane();
+    } catch (err) {
+      if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(err.message)}</span>`;
+      showToast(err.message, 3000);
+    }
   }
 
   async function saveAndSyncLeaveGateway() {
@@ -2733,12 +3014,21 @@
         throw new Error('远程网关必须使用 HTTPS，本机调试可使用 HTTP');
       }
     } catch (err) {
-      document.getElementById('leaveGwTestResult').textContent = `地址无效：${err.message}`;
+      document.getElementById('leaveGwTestResult').innerHTML = `<span style="color:var(--wrong);">地址无效：${escapeHtml(err.message)}</span>`;
       return;
     }
     appConfig.leaveGateway = { baseUrl, listPath: listPath.startsWith('/') ? listPath : '/' + listPath };
     leaveSessionToken = token;
     saveConfig();
+    const remember = document.getElementById('leaveRememberToken')?.checked;
+    if (remember && (token || leaveEmapEntryUrl)) {
+      try {
+        await saveEncryptedLeaveAuth({ emapEntryUrl: leaveEmapEntryUrl, gatewayToken: token });
+        updateLeaveCryptoStatusUI();
+      } catch (err) {
+        showToast(err.message, 2800);
+      }
+    }
     await syncLeaveFromGateway(false);
   }
 
@@ -4280,9 +4570,25 @@
       if (savedMeta) packMeta = savedMeta;
       const savedLeaves = await idbGetKv('leaveRecords');
       if (Array.isArray(savedLeaves)) leaveRecords = savedLeaves;
+      await loadEncryptedLeaveAuth();
     } catch (e) {
       console.error('IndexedDB init error:', e);
     }
+
+    // 监听外部校方 EMAP 书签 postMessage 自动回传
+    window.addEventListener('message', async (ev) => {
+      if (!ev || !ev.data || ev.data.type !== 'SC_NNU_SYNC') return;
+      try {
+        const parsed = parseExternalEmapPayload(ev.data);
+        const stats = await mergeLeaveRecords(parsed);
+        leaveLastSyncText = `书签回传 ${new Date().toLocaleTimeString().slice(0, 5)}`;
+        showToast(`已自动接收校方回传：新增 ${stats.added} 条，更新 ${stats.updated} 条`, 3000);
+        if (currentBottomTab === 'leave') renderLeavePane();
+        renderHomePane();
+      } catch (err) {
+        showToast(`校方回传解析失败：${err.message}`, 3000);
+      }
+    });
 
     renderHomePane();
     await checkDailyBackupRecoveryOnBoot();
@@ -4364,7 +4670,12 @@
     reviewExamWrongs,
     switchLeaveSubView,
     setLeaveFilter,
+    switchLeaveConnectMode,
     openLeaveConnectModal,
+    saveAndOpenEmapEntry,
+    copyEmapBookmarklet,
+    importPastedLeaveContent,
+    clearEncryptedLeaveCredentials,
     saveAndSyncLeaveGateway,
     syncLeaveFromGateway,
     handleImportLeaveFile,

@@ -2358,17 +2358,61 @@
     </div>
   </div>
 
-  <!-- 请销假系统接入与导入弹窗 -->
+  <!-- 请销假系统接入与导入弹窗（EMAP 网页接入 + AES-GCM 加密凭据 + 自定义网关） -->
   <div class="modal-mask" id="leaveConnectModal" onclick="if(event.target===this)closeModal('leaveConnectModal')">
     <div class="modal-card">
       <div class="modal-header-row">
-        <div class="modal-title">请销假系统接入配置</div>
+        <div class="modal-title">请销假系统接入</div>
         <button class="tool-icon-btn" onclick="closeModal('leaveConnectModal')"><svg class="svg-icon" viewBox="0 0 24 24"><use href="#icon-close"/></svg></button>
       </div>
-      <div class="card-desc">
-        兼容 <code>counselor-workbench</code> 学校网关 / 本地连接器协议（<code>GET /leaves</code>），也支持直接导入校方导出的 CSV 或 JSON 文件。令牌仅保留在当前会话内存，不落盘存储。
+
+      <!-- 接入方式切换 -->
+      <div class="seg-group" style="display:flex;">
+        <button class="seg-btn active" style="flex:1;" id="btnLeaveModeEmap" onclick="switchLeaveConnectMode('emap')">校方网页 (EMAP)</button>
+        <button class="seg-btn" style="flex:1;" id="btnLeaveModeGateway" onclick="switchLeaveConnectMode('gateway')">自定义网关/连接器</button>
       </div>
-      <div style="display:flex;flex-direction:column;gap:9px;">
+
+      <!-- 加密凭据状态栏 -->
+      <div id="leaveCryptoStatusBox" style="padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;color:var(--text-sub);">
+        <span id="leaveCryptoStatusText">本机未保存加密凭据</span>
+        <button type="button" class="flat-btn sm" id="btnClearEncryptedLeaveAuth" style="display:none;color:var(--wrong);border-color:#fecaca;padding:3px 8px;font-size:11px;" onclick="clearEncryptedLeaveCredentials()">删除加密凭据</button>
+      </div>
+
+      <!-- 模式 1：校方 EMAP 网页接入 -->
+      <div id="leaveConnectPaneEmap" style="display:flex;flex-direction:column;gap:9px;">
+        <div class="card-desc">
+          校方请销假系统（<code>ehallapp.nnu.edu.cn</code>）需先在浏览器完成统一身份认证。可在此加密保存登录入口（含 <code>gid_</code> 参数），登录后用<strong>一键提取书签</strong>自动回传，或直接 <code>Ctrl+A / Ctrl+C</code> 粘贴表格内容导入。
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">校方请销假入口地址（支持粘贴完整链接）</div>
+          <input id="leaveEmapEntryUrl" type="password" class="leave-input" placeholder="https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review">
+        </div>
+        <label class="toggle-row" style="border-top:none;padding:2px 0;">
+          <span>使用本机 AES-GCM 加密记住入口/令牌（非明文）</span>
+          <input type="checkbox" id="leaveRememberEmap" checked>
+        </label>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <button class="flat-btn primary sm" onclick="saveAndOpenEmapEntry()">加密保存并打开校方页 ↗</button>
+          <button class="flat-btn soft sm" onclick="copyEmapBookmarklet()">复制一键提取书签</button>
+        </div>
+        <div style="border-top:1px dashed var(--border);padding-top:9px;">
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">粘贴校方页面表格文本 / EMAP 提取 JSON</div>
+          <textarea id="leavePasteArea" rows="4" class="leave-input" style="resize:vertical;line-height:1.45;" placeholder="在校方请假审核/销假审核/查询统计页全选复制表格，或点击提取书签后粘贴到此处..."></textarea>
+          <div style="display:grid;grid-template-columns:1.2fr 1fr;gap:8px;margin-top:7px;">
+            <button class="flat-btn primary sm" onclick="importPastedLeaveContent()">智能解析并导入</button>
+            <label class="flat-btn sm" style="cursor:pointer;">
+              <span>导入 CSV/JSON 文件</span>
+              <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
+            </label>
+          </div>
+        </div>
+      </div>
+
+      <!-- 模式 2：自定义网关 / 本机连接器 -->
+      <div id="leaveConnectPaneGateway" style="display:none;flex-direction:column;gap:9px;">
+        <div class="card-desc">
+          适用于已部署学校授权 HTTPS 网关，或电脑端已启动 <code>counselor-workbench</code> 本地连接器（如 <code>http://127.0.0.1:4175</code>）。
+        </div>
         <div>
           <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">网关 / 本地连接器根地址</div>
           <input id="leaveGwBaseUrl" class="leave-input" placeholder="如 http://127.0.0.1:4175 或 https://gateway.example.edu">
@@ -2378,21 +2422,21 @@
           <input id="leaveGwListPath" class="leave-input" placeholder="/leaves" value="/leaves">
         </div>
         <div>
-          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">访问令牌 Bearer Token（可选，仅当前会话）</div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">访问令牌 Bearer Token（可选）</div>
           <input id="leaveGwToken" type="password" class="leave-input" placeholder="留空表示无需令牌">
         </div>
-        <div id="leaveGwTestResult" style="font-size:12px;color:var(--text-sub);line-height:1.5;"></div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <button class="flat-btn primary sm" onclick="saveAndSyncLeaveGateway()">保存并立即同步</button>
-          <label class="flat-btn soft sm" style="cursor:pointer;">
-            <span>导入校方 CSV/JSON</span>
-            <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
-          </label>
-        </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <button class="flat-btn sm" onclick="exportLeaveRecordsJson()">导出请假记录</button>
-          <button class="flat-btn sm" style="color:var(--wrong);border-color:#fecaca;" onclick="clearAllLeaveRecords()">清空请假记录</button>
-        </div>
+        <label class="toggle-row" style="border-top:none;padding:2px 0;">
+          <span>使用本机 AES-GCM 加密记住 Token（非明文）</span>
+          <input type="checkbox" id="leaveRememberToken" checked>
+        </label>
+        <button class="flat-btn primary sm" style="width:100%;" onclick="saveAndSyncLeaveGateway()">加密保存并立即同步</button>
+      </div>
+
+      <div id="leaveGwTestResult" style="font-size:12px;color:var(--text-sub);line-height:1.5;"></div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;border-top:1px solid var(--border);padding-top:8px;">
+        <button class="flat-btn sm" onclick="exportLeaveRecordsJson()">导出请假记录</button>
+        <button class="flat-btn sm" style="color:var(--wrong);border-color:#fecaca;" onclick="clearAllLeaveRecords()">清空请假记录</button>
       </div>
     </div>
   </div>
@@ -2614,6 +2658,6 @@
   <!-- 轻提示 -->
   <div class="toast-box" id="toastBox"></div>
 
-  <script src="app.js?v=0.0.2-r3"></script>
+  <script src="app.js?v=0.0.2-r4"></script>
 </body>
 </html>
