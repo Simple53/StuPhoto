@@ -6,7 +6,7 @@
   'use strict';
 
   const APP_VERSION = '0.0.2';
-  const BUILD_REVISION = '0.0.2-r6';
+  const BUILD_REVISION = '0.0.2-r7';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2834,7 +2834,196 @@
     }
   }
 
-  function clearEncryptedLeaveCredentials() {
+  const LOCAL_LEAVE_BRIDGE_URL = 'http://127.0.0.1:4176';
+  let localBridgeToken = '';
+  let bridgeLoginPollTimer = null;
+
+  async function bridgeFetch(path, options = {}) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), options.timeoutMs || 25000);
+    try {
+      const headers = { ...(options.headers || {}) };
+      if (options.auth && localBridgeToken) {
+        headers['Authorization'] = `Bearer ${localBridgeToken}`;
+      }
+      if (options.jsonBody !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+      const resp = await fetch(`${LOCAL_LEAVE_BRIDGE_URL}${path}`, {
+        method: options.method || (options.jsonBody !== undefined ? 'POST' : 'GET'),
+        headers,
+        body: options.jsonBody !== undefined ? JSON.stringify(options.jsonBody) : undefined,
+        cache: 'no-store',
+        signal: ctrl.signal
+      });
+      const data = await resp.json().catch(() => ({}));
+      return { ok: resp.ok, status: resp.status, data };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function ensureLocalBridgeBootstrap() {
+    const res = await bridgeFetch('/bootstrap', { timeoutMs: 3500 });
+    if (!res.ok || !res.data || !res.data.token) {
+      throw new Error('本机同步服务未就绪');
+    }
+    localBridgeToken = String(res.data.token);
+    return res.data;
+  }
+
+  async function refreshLeaveBridgeStatus() {
+    const el = document.getElementById('leaveBridgeStatusText');
+    const clearBtn = document.getElementById('btnClearEncryptedLeaveAuth');
+    const cryptoEl = document.getElementById('leaveCryptoStatusText');
+    if (el) el.innerHTML = `<span style="color:var(--text-muted);">正在检测本机自动同步服务...</span>`;
+    try {
+      const boot = await ensureLocalBridgeBootstrap();
+      const chk = await bridgeFetch('/session/check', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 8000 });
+      const logged = Boolean(chk.ok && chk.data && chk.data.loggedIn);
+      const hasEnc = Boolean((chk.data && chk.data.hasEncryptedSession) || boot.hasEncryptedSession);
+      if (el) {
+        el.innerHTML = logged
+          ? `<span style="color:var(--correct);font-weight:800;">● 连接器在线 · 校方已登录（可直接一键拉取）</span>`
+          : `<span style="color:var(--warn);font-weight:800;">● 连接器在线 · 待登录校方账号</span>`;
+      }
+      if (hasEnc && cryptoEl) {
+        cryptoEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">已加密保存校方会话（本机 DPAPI，非明文）</span>`;
+        if (clearBtn) clearBtn.style.display = 'inline-flex';
+      }
+      return { online: true, loggedIn: logged, hasEncryptedSession: hasEnc };
+    } catch (e) {
+      if (el) {
+        el.innerHTML = `<span style="color:var(--wrong);font-weight:800;">● 本机同步服务未启动</span>（请双击项目目录 <code>启动请销假自动同步.bat</code>）`;
+      }
+      return { online: false, loggedIn: false, hasEncryptedSession: false };
+    }
+  }
+
+  async function bridgeOpenSchoolLogin() {
+    const resEl = document.getElementById('leaveGwTestResult');
+    const rawUrl = String(document.getElementById('leaveEmapEntryUrl')?.value || '').trim() || DEFAULT_NNU_EMAP_URL;
+    const remember = Boolean(document.getElementById('leaveRememberEmap')?.checked);
+    leaveEmapEntryUrl = rawUrl;
+    if (remember) {
+      try {
+        await saveEncryptedLeaveAuth({ emapEntryUrl: leaveEmapEntryUrl, gatewayToken: leaveSessionToken });
+        updateLeaveCryptoStatusUI();
+      } catch (e) {}
+    }
+    try {
+      await ensureLocalBridgeBootstrap();
+    } catch (e) {
+      if (resEl) {
+        resEl.innerHTML = `<span style="color:var(--wrong);font-weight:700;">本机同步服务未启动。</span>请先双击项目文件夹中的 <code>启动请销假自动同步.bat</code>（或终端运行 <code>uv run python tools/leave_bridge.py</code>），然后重试。`;
+      }
+      showToast('请先启动本机请销假自动同步服务', 3000);
+      return;
+    }
+    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在打开校方统一身份认证窗口...</span>`;
+    try {
+      const r = await bridgeFetch('/session/open', {
+        method: 'POST',
+        auth: true,
+        jsonBody: { entryUrl: rawUrl, remember },
+        timeoutMs: 12000
+      });
+      if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
+      if (r.data.loggedIn) {
+        if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">${escapeHtml(r.data.message || '校方登录态已就绪')}</span>`;
+        await refreshLeaveBridgeStatus();
+        return;
+      }
+      if (resEl) {
+        resEl.innerHTML = `<span style="color:var(--primary);font-weight:700;">${escapeHtml(r.data.message || '已打开校方登录窗口')}</span><br>登录完成后本页会自动检测就绪，也可直接点击「2. 一键拉取全部记录」。`;
+      }
+      if (bridgeLoginPollTimer) clearInterval(bridgeLoginPollTimer);
+      let tries = 0;
+      bridgeLoginPollTimer = setInterval(async () => {
+        tries++;
+        if (tries > 60) { clearInterval(bridgeLoginPollTimer); bridgeLoginPollTimer = null; return; }
+        try {
+          const chk = await bridgeFetch('/session/check', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 5000 });
+          if (chk.ok && chk.data && chk.data.loggedIn) {
+            clearInterval(bridgeLoginPollTimer);
+            bridgeLoginPollTimer = null;
+            await refreshLeaveBridgeStatus();
+            if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">检测到校方登录成功并已加密保存会话！请点击「2. 一键拉取全部记录」。</span>`;
+            showToast('校方登录成功，可一键同步全部记录', 2800);
+          }
+        } catch (err) {}
+      }, 2500);
+    } catch (err) {
+      if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">打开登录失败：${escapeHtml(err.message)}</span>`;
+      showToast(`打开登录失败：${err.message}`, 3000);
+    }
+  }
+
+  async function bridgeAutoSyncLeaves(silentOpenOnError = true) {
+    const resEl = document.getElementById('leaveGwTestResult');
+    const btnTop = document.getElementById('btnLeaveAutoSyncTop');
+    const btnModal = document.getElementById('btnBridgeSyncAll');
+    if (btnTop) { btnTop.disabled = true; btnTop.textContent = '同步中...'; }
+    if (btnModal) { btnModal.disabled = true; btnModal.textContent = '正在拉取...'; }
+    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在自动请求校方请假审核、销假审核与查询统计接口...</span>`;
+    try {
+      await ensureLocalBridgeBootstrap();
+      const studentIds = allStudents.map(s => String(s.studentId || '').trim()).filter(Boolean);
+      const r = await bridgeFetch('/leaves/sync', {
+        method: 'POST',
+        auth: true,
+        jsonBody: { studentIds, days: 60 },
+        timeoutMs: 60000
+      });
+      if (r.status === 401 && r.data?.code === 'LOGIN_REQUIRED') {
+        if (silentOpenOnError) openLeaveConnectModal();
+        await refreshLeaveBridgeStatus();
+        if (resEl) {
+          resEl.innerHTML = `<span style="color:var(--warn);font-weight:700;">尚未登录校方系统。</span>请先点击 <strong>「1. 打开校方登录」</strong> 完成统一身份认证，再点一键拉取。`;
+        }
+        showToast('请先点击「打开校方登录」完成认证', 3000);
+        return false;
+      }
+      if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
+      const rows = Array.isArray(r.data?.records) ? r.data.records : [];
+      const meta = r.data?.meta || {};
+      const stats = await mergeLeaveRecords(rows);
+      leaveLastSyncText = `自动同步 ${meta.syncedAt || new Date().toLocaleTimeString().slice(0, 5)}`;
+      const detailText = `自动同步成功：新增 ${stats.added} 条，更新 ${stats.updated} 条（共 ${stats.total} 条｜请假审核 ${meta.reviewCount ?? 0} · 销假审核 ${meta.returnCount ?? 0} · 查询统计 ${meta.queryCount ?? 0}）`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">${escapeHtml(detailText)}</span>`;
+      showToast(`已自动同步 ${rows.length} 条校方请销假记录`, 3000);
+      renderLeavePane();
+      renderHomePane();
+      await refreshLeaveBridgeStatus();
+      return true;
+    } catch (err) {
+      const offline = /Failed to fetch|NetworkError|AbortError|未就绪/i.test(String(err.message || err));
+      if (silentOpenOnError) openLeaveConnectModal();
+      const msg = offline
+        ? '未检测到本机自动同步服务 (127.0.0.1:4176)，请先双击项目目录下的「启动请销假自动同步.bat」'
+        : `自动同步失败：${err.message}`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(msg)}</span>`;
+      showToast(msg, 3600);
+      return false;
+    } finally {
+      if (btnTop) { btnTop.disabled = false; btnTop.textContent = '一键同步'; }
+      if (btnModal) { btnModal.disabled = false; btnModal.textContent = '2. 一键拉取全部记录'; }
+    }
+  }
+
+  async function triggerAutoLeaveSync() {
+    if (leaveConnectMode === 'gateway' && appConfig.leaveGateway && appConfig.leaveGateway.baseUrl) {
+      await syncLeaveFromGateway(true);
+      return;
+    }
+    await bridgeAutoSyncLeaves(true);
+  }
+
+  async function clearEncryptedLeaveCredentials() {
+    try {
+      await ensureLocalBridgeBootstrap();
+      await bridgeFetch('/session/clear', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 4000 });
+    } catch (e) {}
     try { localStorage.removeItem(STORAGE_KEY_LEAVE_AUTH_ENC); } catch (e) {}
     leaveSessionToken = '';
     leaveEmapEntryUrl = DEFAULT_NNU_EMAP_URL;
@@ -2844,7 +3033,8 @@
     const tokEl = document.getElementById('leaveGwToken');
     if (tokEl) tokEl.value = '';
     updateLeaveCryptoStatusUI();
-    showToast('已彻底删除本机加密保存的登录入口与 Token');
+    await refreshLeaveBridgeStatus();
+    showToast('已彻底清除本机加密保存的校方会话与凭据');
   }
 
   function switchLeaveConnectMode(mode) {
@@ -2863,11 +3053,13 @@
     document.getElementById('leaveGwBaseUrl').value = gw.baseUrl || '';
     document.getElementById('leaveGwListPath').value = gw.listPath || '/leaves';
     document.getElementById('leaveGwToken').value = leaveSessionToken || '';
-    document.getElementById('leavePasteArea').value = '';
+    const pasteEl = document.getElementById('leavePasteArea');
+    if (pasteEl) pasteEl.value = '';
     document.getElementById('leaveGwTestResult').textContent = '';
     switchLeaveConnectMode(leaveConnectMode);
     updateLeaveCryptoStatusUI();
     openModal('leaveConnectModal');
+    refreshLeaveBridgeStatus();
   }
 
   function openUrlNoReferrer(url) {
@@ -2955,7 +3147,7 @@
     const isReturnRoute = route === '#/reviewxj';
     if (s.includes('已销假')) return '已销假';
     if (s.includes('待销假')) return '待销假';
-    if (s.includes('已驳回') || s.includes('未通过') || s.includes('已退回') || s.includes('已撤回') || s.includes('驳回')) return '已驳回';
+    if (s.includes('已驳回') || s.includes('未通过') || s.includes('已退回') || s.includes('已撤回') || s.includes('已追回') || s.includes('追回') || s.includes('驳回')) return '已驳回';
     if (s.includes('请假中') || s.includes('已离校')) return '请假中';
     if (isReturnRoute && (String(flowStatus) === '1' || s.includes('审核中') || s.includes('待办'))) return '待销假';
     if (s.includes('审核中') || s.includes('待审批') || s.includes('待审核') || s.includes('待办')) return '待审批';
@@ -4758,7 +4950,11 @@
     setLeaveFilter,
     switchLeaveConnectMode,
     openLeaveConnectModal,
+    triggerAutoLeaveSync,
     triggerManualLeaveSync,
+    refreshLeaveBridgeStatus,
+    bridgeOpenSchoolLogin,
+    bridgeAutoSyncLeaves,
     syncLeaveFromClipboard,
     saveAndOpenEmapEntry,
     copyEmapBookmarklet,

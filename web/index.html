@@ -1984,9 +1984,9 @@
       <div class="pane-section-header">
         <div class="pane-section-title">请销假 · 在校状态</div>
         <div style="display:flex;gap:6px;">
-          <button class="flat-btn sm soft" onclick="triggerManualLeaveSync()">手动同步</button>
+          <button class="flat-btn sm primary" id="btnLeaveAutoSyncTop" onclick="triggerAutoLeaveSync()">一键同步</button>
           <button class="flat-btn sm" onclick="openLeaveConnectModal()">系统接入</button>
-          <button class="flat-btn primary sm" onclick="openAddLeaveModal()">登记请假</button>
+          <button class="flat-btn sm soft" onclick="openAddLeaveModal()">登记请假</button>
         </div>
       </div>
 
@@ -2370,48 +2370,57 @@
 
       <!-- 接入方式切换 -->
       <div class="seg-group" style="display:flex;">
-        <button class="seg-btn active" style="flex:1;" id="btnLeaveModeEmap" onclick="switchLeaveConnectMode('emap')">校方网页 (EMAP)</button>
-        <button class="seg-btn" style="flex:1;" id="btnLeaveModeGateway" onclick="switchLeaveConnectMode('gateway')">自定义网关/连接器</button>
+        <button class="seg-btn active" style="flex:1;" id="btnLeaveModeEmap" onclick="switchLeaveConnectMode('emap')">自动同步 (直连校方)</button>
+        <button class="seg-btn" style="flex:1;" id="btnLeaveModeGateway" onclick="switchLeaveConnectMode('gateway')">自定义网关</button>
       </div>
 
-      <!-- 加密凭据状态栏 -->
-      <div id="leaveCryptoStatusBox" style="padding:8px 10px;border-radius:8px;background:var(--bg);border:1px solid var(--border);display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;color:var(--text-sub);">
-        <span id="leaveCryptoStatusText">本机未保存加密凭据</span>
-        <button type="button" class="flat-btn sm" id="btnClearEncryptedLeaveAuth" style="display:none;color:var(--wrong);border-color:#fecaca;padding:3px 8px;font-size:11px;" onclick="clearEncryptedLeaveCredentials()">删除加密凭据</button>
+      <!-- 本机同步连接器与校方会话状态栏 -->
+      <div id="leaveBridgeStatusBox" style="padding:9px 11px;border-radius:8px;background:var(--bg);border:1px solid var(--border);display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-sub);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+          <span id="leaveBridgeStatusText">正在检测本机自动同步服务 (127.0.0.1:4176)...</span>
+          <button type="button" class="flat-btn sm" style="padding:3px 8px;font-size:11px;" onclick="refreshLeaveBridgeStatus()">刷新状态</button>
+        </div>
+        <div id="leaveCryptoStatusBox" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;border-top:1px dashed var(--border);padding-top:6px;">
+          <span id="leaveCryptoStatusText">本机未保存加密凭据</span>
+          <button type="button" class="flat-btn sm" id="btnClearEncryptedLeaveAuth" style="display:none;color:var(--wrong);border-color:#fecaca;padding:3px 8px;font-size:11px;" onclick="clearEncryptedLeaveCredentials()">清除加密会话</button>
+        </div>
       </div>
 
-      <!-- 模式 1：校方 EMAP 网页接入 -->
+      <!-- 模式 1：全自动请求校方系统（无需复制表格） -->
       <div id="leaveConnectPaneEmap" style="display:flex;flex-direction:column;gap:9px;">
         <div style="padding:9px 10px;border-radius:8px;background:var(--primary-light);border:1px solid var(--primary-border);font-size:11.5px;color:var(--primary);line-height:1.6;">
-          <strong>3 步完成手动同步（已启用无 Referer 打开，杜绝 Illegal refferer）：</strong><br>
-          1. 点下方「打开校方页」并完成统一身份认证登录；<br>
-          2. 在校方请假/销假/查询列表页，按 <code>Ctrl+A</code> 全选、<code>Ctrl+C</code> 复制（或点提取书签）；<br>
-          3. 回到本页点 <strong>「从剪贴板一键同步」</strong> 或粘贴到下方文本框导入。
+          <strong>全自动直连校方请销假接口（无需复制表格）：</strong><br>
+          1. 双击项目目录下的 <code>启动请销假自动同步.bat</code>（或运行 <code>uv run python tools/leave_bridge.py</code>）；<br>
+          2. 点下方 <strong>「打开校方登录」</strong> 完成统一身份认证（会话通过本机 DPAPI 加密保存，7 天免重登）；<br>
+          3. 点 <strong>「一键拉取全部记录」</strong>，自动分页请求请假审核、销假审核与查询统计全部记录。
         </div>
         <div>
-          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">校方请销假入口地址（支持粘贴完整链接）</div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">校方请销假入口地址（默认已填好，一般无需修改）</div>
           <input id="leaveEmapEntryUrl" type="password" class="leave-input" placeholder="https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review">
         </div>
         <label class="toggle-row" style="border-top:none;padding:2px 0;">
-          <span>使用本机 AES-GCM 加密记住入口/令牌（非明文）</span>
+          <span>加密记住校方登录态（本机 DPAPI/AES-GCM，非明文，随时可删）</span>
           <input type="checkbox" id="leaveRememberEmap" checked>
         </label>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <button class="flat-btn primary sm" onclick="saveAndOpenEmapEntry()">无 Referer 打开校方页 ↗</button>
-          <button class="flat-btn soft sm" onclick="syncLeaveFromClipboard()">从剪贴板一键同步</button>
+          <button class="flat-btn soft sm" onclick="bridgeOpenSchoolLogin()">1. 打开校方登录 ↗</button>
+          <button class="flat-btn primary sm" id="btnBridgeSyncAll" onclick="bridgeAutoSyncLeaves()">2. 一键拉取全部记录</button>
         </div>
-        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <button class="flat-btn sm" onclick="copyEmapBookmarklet()">复制一键提取书签</button>
-          <label class="flat-btn sm" style="cursor:pointer;">
-            <span>导入 CSV/JSON 文件</span>
-            <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
-          </label>
-        </div>
-        <div style="border-top:1px dashed var(--border);padding-top:9px;">
-          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">或直接粘贴校方页面表格文本 / EMAP JSON</div>
-          <textarea id="leavePasteArea" rows="4" class="leave-input" style="resize:vertical;line-height:1.45;" placeholder="在校方请假审核/销假审核/查询统计页全选复制表格后粘贴到此处..."></textarea>
-          <button class="flat-btn primary sm" style="width:100%;margin-top:7px;" onclick="importPastedLeaveContent()">智能解析并导入</button>
-        </div>
+
+        <details style="border-top:1px dashed var(--border);padding-top:8px;">
+          <summary style="font-size:11.5px;font-weight:700;color:var(--text-sub);cursor:pointer;">离线/备用方式（导入 CSV/JSON 文件或手动粘贴）</summary>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <label class="flat-btn sm" style="cursor:pointer;">
+                <span>导入 CSV/JSON 文件</span>
+                <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
+              </label>
+              <button class="flat-btn sm" onclick="syncLeaveFromClipboard()">从剪贴板导入</button>
+            </div>
+            <textarea id="leavePasteArea" rows="3" class="leave-input" style="resize:vertical;line-height:1.45;" placeholder="备用：粘贴校方表格文本或 JSON..."></textarea>
+            <button class="flat-btn sm" style="width:100%;" onclick="importPastedLeaveContent()">解析粘贴内容</button>
+          </div>
+        </details>
       </div>
 
       <!-- 模式 2：自定义网关 / 本机连接器 -->
@@ -2664,6 +2673,6 @@
   <!-- 轻提示 -->
   <div class="toast-box" id="toastBox"></div>
 
-  <script src="app.js?v=0.0.2-r6"></script>
+  <script src="app.js?v=0.0.2-r7"></script>
 </body>
 </html>
