@@ -449,6 +449,82 @@ def extract_photo_zip(zip_path: Path, dest: Path) -> list[Path]:
     return files
 
 
+def read_leaves_table(path: Path) -> list[dict[str, str]]:
+    """读取校方导出的请销假 Excel (.xlsx) 或 CSV (.csv)"""
+    if not path.exists():
+        raise FileNotFoundError(f"未找到请销假表格：{path}")
+    suffix = path.suffix.lower()
+    rows: list[list[Any]] = []
+    if suffix == ".csv":
+        for enc in ("utf-8-sig", "gb18030", "utf-8"):
+            try:
+                with path.open("r", encoding=enc, newline="") as f:
+                    rows = list(csv.reader(f))
+                break
+            except UnicodeDecodeError:
+                continue
+    elif suffix == ".xlsx":
+        import openpyxl  # type: ignore
+
+        wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
+        ws = wb.active
+        for r in ws.iter_rows(values_only=True):
+            if any(c is not None and str(c).strip() != "" for c in r):
+                rows.append(list(r))
+        wb.close()
+    else:
+        raise ValueError(f"暂不支持的请销假表格格式：{suffix}")
+    if len(rows) < 2:
+        return []
+    headers = [normalize_header(h) for h in rows[0]]
+
+    def find_col(aliases: list[str]) -> int:
+        for i, h in enumerate(headers):
+            if any(normalize_header(a) in h for a in aliases):
+                return i
+        return -1
+
+    c_num = find_col(["学号", "studentnumber", "studentid", "编号"])
+    c_name = find_col(["姓名", "studentname", "名字"])
+    c_start = find_col(["离校时间", "开始时间", "请假开始", "startat", "start"])
+    c_end = find_col(["返校时间", "结束时间", "请假结束", "endat", "end"])
+    c_status = find_col(["流程状态", "请假状态", "状态", "status", "state"])
+    c_dest = find_col(["去向", "目的地", "destination"])
+    c_reason = find_col(["事由", "请假原因", "原因", "summary", "reason"])
+    c_type = find_col(["假别", "请假类型", "类型", "leavetype"])
+    if c_num < 0:
+        raise ValueError("请销假表格未识别到「学号」列")
+
+    def cell(r: list[Any], idx: int) -> str:
+        if idx < 0 or idx >= len(r) or r[idx] is None:
+            return ""
+        v = r[idx]
+        if isinstance(v, float) and v.is_integer():
+            return str(int(v))
+        return str(v).strip()
+
+    out: list[dict[str, str]] = []
+    for i, r in enumerate(rows[1:]):
+        num = cell(r, c_num)
+        if not num:
+            continue
+        start_at = cell(r, c_start).replace(" ", "T")
+        end_at = cell(r, c_end).replace(" ", "T")
+        out.append({
+            "id": f"xlsx_{num}_{start_at}_{i}",
+            "studentNumber": num,
+            "studentName": cell(r, c_name),
+            "startAt": start_at,
+            "endAt": end_at,
+            "status": cell(r, c_status) or "请假中",
+            "destination": cell(r, c_dest),
+            "summary": cell(r, c_reason),
+            "leaveType": cell(r, c_type) or "事假",
+            "source": "xlsx",
+        })
+    return out
+
+
 def build_real_pack(
     excel_path: Path,
     photos_dir: Path,
@@ -457,6 +533,7 @@ def build_real_pack(
     max_side: int,
     quality: int,
     skip_missing_photo: bool,
+    leaves: list[dict[str, str]] | None = None,
 ) -> None:
     """照片路径可以是文件夹，也可以直接是照片压缩包 (.zip)。"""
     if not photos_dir.exists():
@@ -540,6 +617,7 @@ def _build_real_pack_from_dir(
         "availableFields": present_fields,
         "customFields": custom_field_defs,
         "students": packed_students,
+        **({"leaves": leaves} if leaves else {}),
     }
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -573,6 +651,7 @@ def main() -> int:
     parser.add_argument("--name", type=str, default="", help="数据包显示名称（默认取 Excel 文件名）")
     parser.add_argument("--max-side", type=int, default=480, help="照片长边最大像素（默认 480）")
     parser.add_argument("--quality", type=int, default=80, help="JPEG 压缩质量 1-95（默认 80）")
+    parser.add_argument("--leaves", type=str, default="", help="可选：校方请销假导出 Excel (.xlsx) 或 CSV (.csv)，可合并打入数据包")
     parser.add_argument("--skip-missing-photo", action="store_true", help="跳过未匹配到照片的学生记录")
     parser.add_argument("--demo", action="store_true", help="生成纯虚构脱敏演示数据包（用于测试）")
     parser.add_argument("--demo-no-optional", action="store_true", help="演示模式中省略后两个可选字段（用于测试可选字段兼容）")
@@ -584,9 +663,17 @@ def main() -> int:
         build_demo_pack(out_path, include_optional=not args.demo_no_optional)
         return 0
 
-    if not args.excel or not args.photos:
-        parser.error("请提供 --excel 与 --photos 参数，或使用 --demo 生成演示数据包。")
+    if args.leaves and not args.excel:
+        leaves = read_leaves_table(Path(args.leaves).resolve())
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps({"schema": "stuphoto-leaves-v1", "generatedAt": datetime.now().isoformat(timespec="seconds"), "records": leaves}, ensure_ascii=False), encoding="utf-8")
+        print(f"[完成] 已转换请销假记录：{out_path}（共 {len(leaves)} 条）")
+        return 0
 
+    if not args.excel or not args.photos:
+        parser.error("请提供 --excel 与 --photos 参数，或使用 --leaves 单独转换请销假表，或使用 --demo 生成演示数据包。")
+
+    extra_leaves = read_leaves_table(Path(args.leaves).resolve()) if args.leaves else []
     build_real_pack(
         excel_path=Path(args.excel).resolve(),
         photos_dir=Path(args.photos).resolve(),
@@ -595,6 +682,7 @@ def main() -> int:
         max_side=max(160, min(1200, args.max_side)),
         quality=max(40, min(95, args.quality)),
         skip_missing_photo=args.skip_missing_photo,
+        leaves=extra_leaves,
     )
     return 0
 

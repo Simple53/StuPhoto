@@ -1106,7 +1106,7 @@
       font-weight: 900;
     }
 
-    /* 底部 5 栏导航 */
+    /* 底部 6 栏导航 */
     .bottom-tabbar {
       position: fixed;
       bottom: 0;
@@ -1120,7 +1120,7 @@
       border-left: 1px solid var(--border);
       border-right: 1px solid var(--border);
       display: grid;
-      grid-template-columns: repeat(5, 1fr);
+      grid-template-columns: repeat(6, 1fr);
       z-index: 30;
       padding-bottom: env(safe-area-inset-bottom, 0px);
     }
@@ -1527,6 +1527,112 @@
     .sheet-cell.done-ok { border-color: var(--correct); color: var(--correct); background: var(--correct-bg); }
     .sheet-cell.done-err { border-color: var(--wrong); color: var(--wrong); background: var(--wrong-bg); }
 
+    /* 在校/离校状态彩色圆点与标签（参考 counselor-workbench） */
+    .status-dot {
+      display: inline-block;
+      width: 9px;
+      height: 9px;
+      border-radius: 50%;
+      flex-shrink: 0;
+      vertical-align: middle;
+    }
+    .status-dot.lg { width: 11px; height: 11px; }
+    .status-dot.st-in { background: #10b981; }         /* 在校：翡翠绿 */
+    .status-dot.st-overdue { background: #dc2626; }    /* 逾期待核：珊瑚红 */
+    .status-dot.st-return { background: #ea580c; }     /* 待核销：橙色 */
+    .status-dot.st-leaving { background: #d97706; }    /* 请假中：琥珀黄 */
+    .status-dot.st-approved { background: #2563eb; }   /* 假期内：品牌蓝 */
+    .status-dot.st-verify { background: #7c3aed; }     /* 需核实：紫色 */
+
+    .status-pill-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      font-weight: 800;
+      white-space: nowrap;
+      border: 1px solid transparent;
+    }
+    .status-pill-badge.st-in { background: #ecfdf5; color: #059669; border-color: #a7f3d0; }
+    .status-pill-badge.st-overdue { background: #fef2f2; color: #dc2626; border-color: #fecaca; }
+    .status-pill-badge.st-return { background: #fff7ed; color: #ea580c; border-color: #fed7aa; }
+    .status-pill-badge.st-leaving { background: #fffbeb; color: #d97706; border-color: #fde68a; }
+    .status-pill-badge.st-approved { background: #eff6ff; color: #2563eb; border-color: #bfdbfe; }
+    .status-pill-badge.st-verify { background: #f5f3ff; color: #7c3aed; border-color: #ddd6fe; }
+    body.theme-dark .status-pill-badge.st-in { background: #064e3b; color: #6ee7b7; border-color: #065f46; }
+    body.theme-dark .status-pill-badge.st-overdue { background: #7f1d1d; color: #fca5a5; border-color: #991b1b; }
+    body.theme-dark .status-pill-badge.st-return { background: #7c2d12; color: #fdba74; border-color: #9a3412; }
+    body.theme-dark .status-pill-badge.st-leaving { background: #78350f; color: #fcd34d; border-color: #92400e; }
+    body.theme-dark .status-pill-badge.st-approved { background: #1e3a8a; color: #93c5fd; border-color: #1d4ed8; }
+    body.theme-dark .status-pill-badge.st-verify { background: #4c1d95; color: #c4b5fd; border-color: #5b21b6; }
+
+    .leave-filter-strip {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 7px;
+      padding: 12px 20px 4px;
+    }
+    .leave-filter-chip {
+      border: 1.5px solid var(--border);
+      border-radius: 10px;
+      background: var(--card-bg);
+      padding: 8px 6px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 2px;
+      cursor: pointer;
+      font-family: inherit;
+    }
+    .leave-filter-chip.active {
+      border-color: var(--primary);
+      background: var(--primary-light);
+    }
+    .leave-filter-num {
+      font-size: 16px;
+      font-weight: 900;
+      line-height: 1.15;
+    }
+    .leave-filter-lbl {
+      font-size: 11px;
+      font-weight: 700;
+      color: var(--text-sub);
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+    .leave-student-card {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 11px 12px;
+      border: 1.5px solid var(--border);
+      border-left-width: 4px;
+      border-radius: 10px;
+      background: var(--card-bg);
+      cursor: pointer;
+    }
+    .leave-student-card.st-in { border-left-color: #10b981; }
+    .leave-student-card.st-overdue { border-left-color: #dc2626; }
+    .leave-student-card.st-return { border-left-color: #ea580c; }
+    .leave-student-card.st-leaving { border-left-color: #d97706; }
+    .leave-student-card.st-approved { border-left-color: #2563eb; }
+    .leave-student-card.st-verify { border-left-color: #7c3aed; }
+    .leave-input {
+      width: 100%;
+      padding: 8px 10px;
+      border: 1.5px solid var(--border);
+      border-radius: 8px;
+      background: var(--bg);
+      color: var(--text-main);
+      font-size: 12.5px;
+      font-family: inherit;
+      outline: none;
+    }
+    .leave-input:focus { border-color: var(--primary); background: var(--card-bg); }
+
     /* 允许在档案弹窗中长按选中并复制任意字段 */
     .copyable-field-row {
       display: flex;
@@ -1613,6 +1719,7 @@
       <g id="icon-refresh"><polyline points="23 4 23 10 17 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
       <g id="icon-shield"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></g>
       <g id="icon-swap"><polyline points="17 1 21 5 17 9" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M3 11V9a4 4 0 0 1 4-4h14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><polyline points="7 23 3 19 7 15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><path d="M21 13v2a4 4 0 0 1-4 4H3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
+      <g id="icon-leave"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><polyline points="16 17 21 12 16 7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/><line x1="21" y1="12" x2="9" y2="12" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></g>
       <g id="icon-github"><path fill="currentColor" d="M12 2C6.477 2 2 6.484 2 12.017c0 4.425 2.865 8.18 6.839 9.504.5.092.682-.217.682-.483 0-.237-.008-.868-.013-1.703-2.782.605-3.369-1.343-3.369-1.343-.454-1.158-1.11-1.466-1.11-1.466-.908-.62.069-.608.069-.608 1.003.07 1.53 1.032 1.53 1.032.892 1.53 2.341 1.088 2.91.832.092-.647.35-1.088.636-1.338-2.22-.253-4.555-1.113-4.555-4.951 0-1.093.39-1.988 1.029-2.688-.103-.253-.446-1.272.098-2.65 0 0 .84-.27 2.75 1.026A9.564 9.564 0 0 1 12 6.844a9.59 9.59 0 0 1 2.504.337c1.909-1.296 2.747-1.027 2.747-1.027.546 1.379.202 2.398.1 2.651.64.7 1.028 1.595 1.028 2.688 0 3.848-2.339 4.695-4.566 4.943.359.309.678.92.678 1.855 0 1.338-.012 2.419-.012 2.747 0 .268.18.58.688.482A10.02 10.02 0 0 0 22 12.017C22 6.484 17.522 2 12 2z"/></g>
     </defs>
   </svg>
@@ -1870,7 +1977,46 @@
     </div>
 
     <!-- ==========================================
-         TAB 4: 统计
+         TAB 4: 请销假与在校状态（参考 counselor-workbench）
+         ========================================== -->
+    <div class="view-content-pane" id="paneLeave">
+      <div class="pane-section-header">
+        <div class="pane-section-title">请销假 · 在校状态</div>
+        <div style="display:flex;gap:6px;">
+          <button class="flat-btn sm" onclick="openLeaveConnectModal()">系统接入</button>
+          <button class="flat-btn primary sm" onclick="openAddLeaveModal()">登记请假</button>
+        </div>
+      </div>
+
+      <!-- 彩色状态统计筛选卡片 -->
+      <div class="leave-filter-strip" id="leaveStatusSummaryGrid"></div>
+
+      <!-- 视图切换（在校状态总览 / 请假流水） + 实时搜索 -->
+      <div style="padding:8px 20px 0;display:flex;gap:8px;align-items:center;">
+        <div class="seg-group" style="flex-shrink:0;">
+          <button class="seg-btn active" id="btnLeaveViewPresence" onclick="switchLeaveSubView('presence')">在校总览</button>
+          <button class="seg-btn" id="btnLeaveViewRecords" onclick="switchLeaveSubView('records')">请假记录</button>
+        </div>
+        <input id="leaveSearchInput" class="leave-input" style="padding:6px 10px;" placeholder="搜姓名/学号/去向..." oninput="renderLeavePane()">
+      </div>
+
+      <!-- 同步状态与快捷导入微条 -->
+      <div style="margin:8px 20px 0;padding:8px 10px;border-radius:9px;background:var(--bg);border:1px solid var(--border);display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;color:var(--text-sub);">
+        <span id="leaveSyncMetaText" style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">本地请销假记录：0 条</span>
+        <div style="display:flex;gap:6px;flex-shrink:0;">
+          <label style="color:var(--primary);font-weight:800;cursor:pointer;">
+            <span>导入CSV/JSON</span>
+            <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
+          </label>
+          <span id="btnLeaveQuickSync" style="color:var(--primary);font-weight:800;cursor:pointer;display:none;" onclick="syncLeaveFromGateway(true)">· 立即同步</span>
+        </div>
+      </div>
+
+      <div class="wrong-list-wrap" id="leaveListContent"></div>
+    </div>
+
+    <!-- ==========================================
+         TAB 5: 统计
          ========================================== -->
     <div class="view-content-pane" id="paneStats">
       <div class="pane-section-header">
@@ -2108,7 +2254,7 @@
       <button class="flat-btn primary sm" style="flex-shrink:0;" onclick="openPracticeSettings()">练习设置</button>
     </div>
 
-    <!-- 底部 5 栏 TabBar -->
+    <!-- 底部 6 栏 TabBar -->
     <nav class="bottom-tabbar" id="bottomTabbar">
       <button class="tabbar-item active" id="tabBtnHome" onclick="switchBottomTab('home')">
         <svg viewBox="0 0 24 24"><use href="#icon-book"/></svg>
@@ -2121,6 +2267,10 @@
       <button class="tabbar-item" id="tabBtnExam" onclick="switchBottomTab('exam')">
         <svg viewBox="0 0 24 24"><use href="#icon-exam"/></svg>
         <span>抽测</span>
+      </button>
+      <button class="tabbar-item" id="tabBtnLeave" onclick="switchBottomTab('leave')">
+        <svg viewBox="0 0 24 24"><use href="#icon-leave"/></svg>
+        <span>请销假</span>
       </button>
       <button class="tabbar-item" id="tabBtnStats" onclick="switchBottomTab('stats')">
         <svg viewBox="0 0 24 24"><use href="#icon-chart"/></svg>
@@ -2204,6 +2354,101 @@
       <div style="display:flex;gap:8px;">
         <button class="flat-btn" style="flex:1;" onclick="closeModal('practiceSettingsModal');openNewRoundModal()">开启新一轮</button>
         <button class="flat-btn primary" style="flex:1;" onclick="closeModal('practiceSettingsModal')">完成</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 请销假系统接入与导入弹窗 -->
+  <div class="modal-mask" id="leaveConnectModal" onclick="if(event.target===this)closeModal('leaveConnectModal')">
+    <div class="modal-card">
+      <div class="modal-header-row">
+        <div class="modal-title">请销假系统接入配置</div>
+        <button class="tool-icon-btn" onclick="closeModal('leaveConnectModal')"><svg class="svg-icon" viewBox="0 0 24 24"><use href="#icon-close"/></svg></button>
+      </div>
+      <div class="card-desc">
+        兼容 <code>counselor-workbench</code> 学校网关 / 本地连接器协议（<code>GET /leaves</code>），也支持直接导入校方导出的 CSV 或 JSON 文件。令牌仅保留在当前会话内存，不落盘存储。
+      </div>
+      <div style="display:flex;flex-direction:column;gap:9px;">
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">网关 / 本地连接器根地址</div>
+          <input id="leaveGwBaseUrl" class="leave-input" placeholder="如 http://127.0.0.1:4175 或 https://gateway.example.edu">
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">列表接口路径</div>
+          <input id="leaveGwListPath" class="leave-input" placeholder="/leaves" value="/leaves">
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">访问令牌 Bearer Token（可选，仅当前会话）</div>
+          <input id="leaveGwToken" type="password" class="leave-input" placeholder="留空表示无需令牌">
+        </div>
+        <div id="leaveGwTestResult" style="font-size:12px;color:var(--text-sub);line-height:1.5;"></div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <button class="flat-btn primary sm" onclick="saveAndSyncLeaveGateway()">保存并立即同步</button>
+          <label class="flat-btn soft sm" style="cursor:pointer;">
+            <span>导入校方 CSV/JSON</span>
+            <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
+          </label>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <button class="flat-btn sm" onclick="exportLeaveRecordsJson()">导出请假记录</button>
+          <button class="flat-btn sm" style="color:var(--wrong);border-color:#fecaca;" onclick="clearAllLeaveRecords()">清空请假记录</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 手动登记请假弹窗 -->
+  <div class="modal-mask" id="addLeaveModal" onclick="if(event.target===this)closeModal('addLeaveModal')">
+    <div class="modal-card">
+      <div class="modal-header-row">
+        <div class="modal-title">登记请假记录</div>
+        <button class="tool-icon-btn" onclick="closeModal('addLeaveModal')"><svg class="svg-icon" viewBox="0 0 24 24"><use href="#icon-close"/></svg></button>
+      </div>
+      <div style="display:flex;flex-direction:column;gap:9px;">
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">选择学生</div>
+          <select id="addLeaveStudentSel" class="flat-select"></select>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">假别</div>
+            <select id="addLeaveTypeSel" class="flat-select">
+              <option value="事假">事假</option>
+              <option value="病假">病假</option>
+              <option value="公假">公假</option>
+              <option value="其他">其他</option>
+            </select>
+          </div>
+          <div>
+            <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">当前状态</div>
+            <select id="addLeaveStatusSel" class="flat-select">
+              <option value="请假中">请假中</option>
+              <option value="待销假">待销假</option>
+              <option value="已批准">已批准</option>
+              <option value="待审批">待审批</option>
+              <option value="已销假">已销假</option>
+            </select>
+          </div>
+        </div>
+        <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+          <div>
+            <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">开始时间</div>
+            <input id="addLeaveStart" type="datetime-local" class="leave-input">
+          </div>
+          <div>
+            <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">结束时间</div>
+            <input id="addLeaveEnd" type="datetime-local" class="leave-input">
+          </div>
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">去向 / 目的地</div>
+          <input id="addLeaveDest" class="leave-input" placeholder="如 南京市 / 家中 / 医院">
+        </div>
+        <div>
+          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">请假事由</div>
+          <input id="addLeaveSummary" class="leave-input" placeholder="简要填写请假原因">
+        </div>
+        <button class="flat-btn primary" style="width:100%;margin-top:4px;" onclick="submitManualLeave()">保存请假记录</button>
       </div>
     </div>
   </div>
@@ -2369,6 +2614,6 @@
   <!-- 轻提示 -->
   <div class="toast-box" id="toastBox"></div>
 
-  <script src="app.js?v=0.0.2-r2"></script>
+  <script src="app.js?v=0.0.2-r3"></script>
 </body>
 </html>

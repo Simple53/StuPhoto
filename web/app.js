@@ -6,7 +6,7 @@
   'use strict';
 
   const APP_VERSION = '0.0.2';
-  const BUILD_REVISION = '0.0.2-r2';
+  const BUILD_REVISION = '0.0.2-r3';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const STORAGE_KEY_CONFIG = 'StuPhoto_config_v1';
   const STORAGE_KEY_USER = 'StuPhoto_userStore_v1';
@@ -71,10 +71,17 @@
     examCount: 20,
     dailyAutoBackup: true,
     autoCheckUpdate: true,
-    settingsSubTab: 'practice'
+    settingsSubTab: 'practice',
+    leaveGateway: { baseUrl: '', listPath: '/leaves' }
   };
 
   let userStore = createEmptyUserStore();
+
+  let leaveRecords = [];          // 持久化在 IndexedDB kv('leaveRecords')
+  let leaveSessionToken = '';     // 仅保留在当前会话内存，不落盘
+  let leaveSubView = 'presence';  // 'presence' | 'records'
+  let leaveFilterKey = 'ALL';     // 'ALL' | '逾期待核' | '待核销' | '请假中' | '假期内' | '需核实' | '在校'
+  let leaveLastSyncText = '';
 
   let currentBottomTab = 'home';
   let currentWrongSubTab = 'all'; // 'all' | 'fav'
@@ -498,6 +505,7 @@
       home: ['paneHome', 'tabBtnHome'],
       wrong: ['paneWrong', 'tabBtnWrong'],
       exam: ['paneExam', 'tabBtnExam'],
+      leave: ['paneLeave', 'tabBtnLeave'],
       stats: ['paneStats', 'tabBtnStats'],
       settings: ['paneSettings', 'tabBtnSettings']
     };
@@ -521,6 +529,7 @@
     if (tab === 'home') renderHomePane();
     else if (tab === 'wrong') renderWrongPane();
     else if (tab === 'exam') renderExamPane();
+    else if (tab === 'leave') renderLeavePane();
     else if (tab === 'stats') renderStatsPane();
     else if (tab === 'settings') renderSettingsPane();
     updatePracticeSettingBar();
@@ -595,6 +604,11 @@
         title: '限时抽测',
         sub: '100% 空白盲测 · 考完出分',
         action: "switchBottomTab('exam')"
+      },
+      {
+        title: '请销假 · 在校状态',
+        sub: getLeaveHomeQuickSummary(),
+        action: "switchBottomTab('leave')"
       }
     ];
     if (hasFieldInBank('isKeyConcern')) {
@@ -837,15 +851,20 @@
       return;
     }
     listEl.innerHTML = hits.map(s => {
+      const p = computeStudentPresence(s.studentId);
       const subParts = [s.major, s.phone ? `手机:${s.phone}` : '', s.nativePlace ? `籍贯:${s.nativePlace}` : ''].filter(Boolean);
       return `
         <div class="search-result-item" onclick="openStudentDetailModal('${escapeHtml(s.studentId)}')">
           ${s.photo ? `<img class="search-avatar-thumb" src="${s.photo}" alt="">` : `<div class="search-avatar-thumb"></div>`}
           <div style="flex:1;min-width:0;">
-            <div style="font-size:14px;font-weight:800;color:var(--text-main);">${escapeHtml(s.name)} <span style="font-size:11.5px;font-weight:600;color:var(--text-sub);">${escapeHtml(s.studentId)}</span></div>
+            <div style="display:flex;align-items:center;gap:6px;">
+              <span class="status-dot ${p.cls}" title="${escapeHtml(p.label)}"></span>
+              <span style="font-size:14px;font-weight:800;color:var(--text-main);">${escapeHtml(s.name)}</span>
+              <span style="font-size:11.5px;font-weight:600;color:var(--text-sub);">${escapeHtml(s.studentId)}</span>
+            </div>
             <div style="font-size:11.5px;color:var(--text-sub);margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(subParts.join(' · ') || '点击查看全部信息')}</div>
           </div>
-          <span class="tag-chip">详情</span>
+          <span class="status-pill-badge ${p.cls}"><span class="status-dot ${p.cls}" style="width:6px;height:6px;"></span>${escapeHtml(p.label)}</span>
         </div>
       `;
     }).join('');
@@ -855,11 +874,31 @@
     const student = studentById.get(sid);
     if (!student) return;
     currentDetailStudentId = sid;
-    document.getElementById('studentDetailModalTitle').textContent = `${student.name} · 完整信息`;
+    const p = computeStudentPresence(sid);
+    document.getElementById('studentDetailModalTitle').innerHTML =
+      `<span style="display:inline-flex;align-items:center;gap:7px;"><span class="status-dot lg ${p.cls}" title="${escapeHtml(p.label)}"></span><span>${escapeHtml(student.name)} · 完整信息</span></span>`;
 
     const photoHtml = student.photo
       ? `<img src="${student.photo}" alt="学生照片" onclick="openPhotoZoom('${escapeHtml(sid)}')" style="width:140px;height:178px;object-fit:cover;border-radius:10px;border:1.5px solid var(--border);cursor:zoom-in;">`
       : `<div style="width:140px;height:178px;border-radius:10px;border:1.5px solid var(--border);background:var(--bg);display:flex;align-items:center;justify-content:center;font-size:12px;color:var(--text-muted);">暂无照片</div>`;
+
+    const presenceExtra = p.record
+      ? `<div style="font-size:11.5px;color:var(--text-sub);margin-top:3px;">${escapeHtml(formatLeaveRange(p.record))}${p.record.destination ? ` · ${escapeHtml(p.record.destination)}` : ''}${p.record.summary ? ` · ${escapeHtml(p.record.summary)}` : ''}</div>`
+      : '';
+    const presenceRowHtml = `
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 8px;border-radius:9px;background:var(--bg);border:1px solid var(--border);margin-bottom:6px;">
+        <div style="min-width:0;">
+          <div style="display:flex;align-items:center;gap:7px;">
+            <span style="font-size:12.5px;font-weight:700;color:var(--text-sub);">当前在校状态</span>
+            <span class="status-pill-badge ${p.cls}"><span class="status-dot ${p.cls}" style="width:7px;height:7px;"></span>${escapeHtml(p.label)}</span>
+          </div>
+          ${presenceExtra}
+        </div>
+        ${p.record && p.record.status !== '已销假' && p.record.status !== '已驳回'
+          ? `<button class="flat-btn sm soft" style="flex-shrink:0;" onclick="quickCloseLeave('${escapeHtml(p.record.id)}', true)">确认销假</button>`
+          : ''}
+      </div>
+    `;
 
     const knownKeys = new Set();
     const rows = [];
@@ -891,10 +930,29 @@
       `;
     }).join('');
 
+    const stuLeaves = leaveRecords.filter(r => r.studentNumber === sid).slice(0, 3);
+    const leavesHtml = stuLeaves.length
+      ? `<div style="margin-top:10px;padding-top:8px;border-top:1px dashed var(--border);">
+           <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:6px;">近期请销假记录（共 ${leaveRecords.filter(r => r.studentNumber === sid).length} 条）</div>
+           ${stuLeaves.map(r => {
+             const stMeta = getLeaveStatusStyle(r);
+             return `<div style="font-size:11.5px;padding:6px 8px;border-radius:7px;background:var(--bg);border:1px solid var(--border);margin-bottom:5px;display:flex;justify-content:space-between;align-items:center;gap:6px;">
+               <div style="min-width:0;flex:1;">
+                 <div style="font-weight:700;color:var(--text-main);">${escapeHtml(formatLeaveRange(r))}</div>
+                 <div style="color:var(--text-sub);margin-top:2px;">${escapeHtml(r.leaveType || '请假')}${r.destination ? ` · ${escapeHtml(r.destination)}` : ''}${r.summary ? ` · ${escapeHtml(r.summary)}` : ''}</div>
+               </div>
+               <span class="status-pill-badge ${stMeta.cls}"><span class="status-dot ${stMeta.cls}" style="width:6px;height:6px;"></span>${escapeHtml(r.status)}</span>
+             </div>`;
+           }).join('')}
+         </div>`
+      : '';
+
     document.getElementById('studentDetailModalBody').innerHTML = `
       <div style="display:flex;justify-content:center;margin-bottom:8px;">${photoHtml}</div>
+      ${presenceRowHtml}
       <div style="text-align:center;font-size:11px;color:var(--text-muted);margin-bottom:6px;">提示：点击或长按任意字段均可复制内容</div>
       <div>${rowsHtml}</div>
+      ${leavesHtml}
     `;
     const favBtn = document.getElementById('btnDetailToggleFav');
     if (favBtn) favBtn.textContent = userStore.favorites[sid] ? '取消收藏' : '收藏学生';
@@ -2387,7 +2445,479 @@
   }
 
   // ==========================================================
-  // TAB 4: 统计
+  // TAB 4: 请销假与在校状态（参考 counselor-workbench 引擎）
+  // ==========================================================
+  const PRESENCE_META = {
+    '逾期待核': { cls: 'st-overdue', color: '#dc2626', priority: 5, label: '逾期待核' },
+    '待核销':   { cls: 'st-return',  color: '#ea580c', priority: 4, label: '待核销' },
+    '请假中':   { cls: 'st-leaving', color: '#d97706', priority: 3, label: '请假中' },
+    '假期内':   { cls: 'st-approved',color: '#2563eb', priority: 2, label: '假期内' },
+    '需核实':   { cls: 'st-verify',  color: '#7c3aed', priority: 1, label: '需核实' },
+    '在校':     { cls: 'st-in',      color: '#10b981', priority: 0, label: '在校' }
+  };
+
+  const LEAVE_NEXT_ACTION = {
+    '待审批': { label: '审批通过', next: '已批准' },
+    '已批准': { label: '确认离校', next: '请假中' },
+    '请假中': { label: '登记返校', next: '待销假' },
+    '待销假': { label: '确认销假', next: '已销假' }
+  };
+
+  function parseLeaveDateMs(raw, isEnd = false) {
+    const s = String(raw || '').trim();
+    if (!s) return NaN;
+    const norm = s.replace(/\//g, '-').replace(' ', 'T');
+    const full = norm.length === 10 ? (norm + (isEnd ? 'T23:59:59' : 'T00:00:00')) : norm;
+    const ms = Date.parse(full);
+    return Number.isFinite(ms) ? ms : NaN;
+  }
+
+  function formatLeaveRange(r) {
+    const fmt = (v) => String(v || '').replace('T', ' ').slice(5, 16);
+    const a = fmt(r.startAt);
+    const b = fmt(r.endAt);
+    if (a && b) return `${a} ~ ${b}`;
+    return a || b || '时间未填';
+  }
+
+  function evalLeaveRowPresence(row, nowMs = Date.now()) {
+    const a = parseLeaveDateMs(row.startAt, false);
+    const b = parseLeaveDateMs(row.endAt, true);
+    const state = String(row.status || '').trim();
+    if (state === '已销假' || state === '已驳回') return null;
+    if (state === '待销假') return PRESENCE_META['待核销'];
+    if (state === '请假中') {
+      if (Number.isFinite(b) && nowMs > b) return PRESENCE_META['逾期待核'];
+      return PRESENCE_META['请假中'];
+    }
+    if (!Number.isFinite(a) || !Number.isFinite(b) || a > b || a > nowMs) return null;
+    if (['已批准', '已通过', '审核通过'].includes(state) && nowMs <= b) return PRESENCE_META['假期内'];
+    if (['已完成', '审核中', '待审批', '校方状态未知', '未知'].includes(state) && nowMs <= b) return PRESENCE_META['需核实'];
+    return null;
+  }
+
+  function getLeaveStatusStyle(row) {
+    const p = evalLeaveRowPresence(row);
+    if (p) return p;
+    if (row.status === '已销假') return PRESENCE_META['在校'];
+    if (row.status === '已驳回') return { cls: 'st-in', label: '已驳回' };
+    return PRESENCE_META['需核实'];
+  }
+
+  function computeStudentPresence(studentId, nowMs = Date.now()) {
+    let bestMeta = PRESENCE_META['在校'];
+    let bestRec = null;
+    for (let i = 0; i < leaveRecords.length; i++) {
+      const r = leaveRecords[i];
+      if (String(r.studentNumber || '').trim() !== String(studentId || '').trim()) continue;
+      const p = evalLeaveRowPresence(r, nowMs);
+      if (!p) continue;
+      if (!bestRec || p.priority > bestMeta.priority || (p.priority === bestMeta.priority && String(r.startAt || '') > String(bestRec.startAt || ''))) {
+        bestMeta = p;
+        bestRec = r;
+      }
+    }
+    return { ...bestMeta, record: bestRec };
+  }
+
+  function getLeaveHomeQuickSummary() {
+    if (!allStudents.length) return '导入学生后查看在校状态';
+    const nowMs = Date.now();
+    let away = 0, overdue = 0;
+    allStudents.forEach(s => {
+      const p = computeStudentPresence(s.studentId, nowMs);
+      if (p.priority > 0) away++;
+      if (p.label === '逾期待核' || p.label === '待核销') overdue++;
+    });
+    if (away === 0) return `全员在校 (${allStudents.length}人) · 0 异常`;
+    return `离校/待核 ${away} 人${overdue ? `（含急核 ${overdue} 人）` : ''}`;
+  }
+
+  async function saveLeaveRecordsToIdb() {
+    leaveRecords.sort((a, b) => String(b.startAt || '').localeCompare(String(a.startAt || '')));
+    try { await idbSetKv('leaveRecords', leaveRecords); } catch (e) {}
+  }
+
+  function normalizeLeaveRecord(raw, idx = 0) {
+    const num = String(raw.studentNumber || raw.studentId || raw.number || '').replace(/^school:/, '').trim();
+    const name = String(raw.studentName || raw.name || '').trim() || (studentById.get(num)?.name || '未知学生');
+    const startAt = String(raw.startAt || raw.start || '').trim().replace(' ', 'T').replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):\d{2}$/, '$1');
+    const endAt = String(raw.endAt || raw.end || '').trim().replace(' ', 'T').replace(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}):\d{2}$/, '$1');
+    const status = String(raw.status || raw.leaveState || raw.state || '请假中').trim() || '校方状态未知';
+    const id = String(raw.id || raw.externalId || `${num}_${startAt}_${endAt}_${idx}`).trim();
+    return {
+      id,
+      studentNumber: num,
+      studentName: name,
+      status,
+      leaveType: String(raw.leaveType || '事假').trim(),
+      startAt,
+      endAt,
+      destination: String(raw.destination || '').trim(),
+      summary: String(raw.summary || raw.reason || '').trim(),
+      source: String(raw.source || 'import')
+    };
+  }
+
+  async function mergeLeaveRecords(incoming) {
+    const map = new Map(leaveRecords.map(r => [r.id, r]));
+    let added = 0, updated = 0;
+    incoming.forEach((raw, idx) => {
+      const rec = normalizeLeaveRecord(raw, idx);
+      if (!rec.studentNumber) return;
+      if (map.has(rec.id)) {
+        map.set(rec.id, rec);
+        updated++;
+      } else {
+        map.set(rec.id, rec);
+        added++;
+      }
+    });
+    leaveRecords = Array.from(map.values());
+    await saveLeaveRecordsToIdb();
+    return { added, updated, total: leaveRecords.length };
+  }
+
+  function switchLeaveSubView(view) {
+    leaveSubView = view === 'records' ? 'records' : 'presence';
+    renderLeavePane();
+  }
+
+  function setLeaveFilter(key) {
+    leaveFilterKey = key || 'ALL';
+    renderLeavePane();
+  }
+
+  function renderLeavePane() {
+    const nowMs = Date.now();
+    const counts = { '逾期待核': 0, '待核销': 0, '请假中': 0, '假期内': 0, '需核实': 0, '在校': 0 };
+    const rosterPresence = allStudents.map(s => {
+      const p = computeStudentPresence(s.studentId, nowMs);
+      counts[p.label] = (counts[p.label] || 0) + 1;
+      return { student: s, presence: p };
+    });
+    rosterPresence.sort((a, b) =>
+      (b.presence.priority - a.presence.priority)
+      || String(a.student.studentId).localeCompare(String(b.student.studentId), 'zh-CN')
+    );
+
+    // 顶部 6 格彩色状态统计筛选器
+    const filterOrder = [
+      { key: '逾期待核', cls: 'st-overdue', color: '#dc2626' },
+      { key: '待核销',   cls: 'st-return',  color: '#ea580c' },
+      { key: '请假中',   cls: 'st-leaving', color: '#d97706' },
+      { key: '假期内',   cls: 'st-approved',color: '#2563eb' },
+      { key: '需核实',   cls: 'st-verify',  color: '#7c3aed' },
+      { key: '在校',     cls: 'st-in',      color: '#10b981' }
+    ];
+    const summaryEl = document.getElementById('leaveStatusSummaryGrid');
+    if (summaryEl) {
+      summaryEl.innerHTML = filterOrder.map(f => {
+        const active = leaveFilterKey === f.key;
+        return `
+          <button class="leave-filter-chip ${active ? 'active' : ''}" onclick="setLeaveFilter('${active ? 'ALL' : f.key}')">
+            <span class="leave-filter-num" style="color:${f.color};">${counts[f.key] || 0}</span>
+            <span class="leave-filter-lbl"><span class="status-dot ${f.cls}"></span>${f.key}</span>
+          </button>
+        `;
+      }).join('');
+    }
+
+    document.getElementById('btnLeaveViewPresence')?.classList.toggle('active', leaveSubView === 'presence');
+    document.getElementById('btnLeaveViewRecords')?.classList.toggle('active', leaveSubView === 'records');
+
+    const metaEl = document.getElementById('leaveSyncMetaText');
+    if (metaEl) {
+      const filterHint = leaveFilterKey !== 'ALL' ? ` · 筛选：${leaveFilterKey}` : '';
+      metaEl.textContent = `记录 ${leaveRecords.length} 条${leaveLastSyncText ? ` · ${leaveLastSyncText}` : ''}${filterHint}`;
+    }
+    const quickSyncBtn = document.getElementById('btnLeaveQuickSync');
+    if (quickSyncBtn) {
+      quickSyncBtn.style.display = (appConfig.leaveGateway && appConfig.leaveGateway.baseUrl) ? 'inline' : 'none';
+    }
+
+    const q = String(document.getElementById('leaveSearchInput')?.value || '').trim().toLowerCase();
+    const container = document.getElementById('leaveListContent');
+    if (!container) return;
+
+    if (leaveSubView === 'presence') {
+      if (!allStudents.length) {
+        container.innerHTML = `<div style="text-align:center;padding:38px 16px;color:var(--text-muted);font-size:13px;">请先导入学生数据包，即可在此一目了然查看每位学生的在校/离校状态。</div>`;
+        return;
+      }
+      const list = rosterPresence.filter(({ student, presence }) => {
+        if (leaveFilterKey !== 'ALL' && presence.label !== leaveFilterKey) return false;
+        if (!q) return true;
+        const blob = `${student.studentId} ${student.name} ${student.major || ''} ${student.phone || ''} ${presence.record?.destination || ''} ${presence.record?.summary || ''}`.toLowerCase();
+        return blob.includes(q);
+      });
+      if (!list.length) {
+        container.innerHTML = `<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">当前筛选条件下暂无学生${leaveFilterKey !== 'ALL' ? '（再次点击上方色块取消筛选）' : ''}</div>`;
+        return;
+      }
+      container.innerHTML = list.slice(0, 200).map(({ student, presence }) => {
+        const subLine = presence.record
+          ? `${formatLeaveRange(presence.record)}${presence.record.destination ? ` · ${presence.record.destination}` : ''}${presence.record.summary ? ` · ${presence.record.summary}` : ''}`
+          : `${student.major || '未分专业'}${student.phone ? ` · ${student.phone}` : ''}`;
+        return `
+          <div class="leave-student-card ${presence.cls}" onclick="openStudentDetailModal('${escapeHtml(student.studentId)}')">
+            ${student.photo ? `<img class="search-avatar-thumb" src="${student.photo}" alt="">` : `<div class="search-avatar-thumb"></div>`}
+            <div style="flex:1;min-width:0;">
+              <div style="display:flex;align-items:center;gap:6px;">
+                <span class="status-dot ${presence.cls}"></span>
+                <span style="font-size:14px;font-weight:800;color:var(--text-main);">${escapeHtml(student.name)}</span>
+                <span style="font-size:11.5px;color:var(--text-sub);">${escapeHtml(student.studentId)}</span>
+              </div>
+              <div style="font-size:11.5px;color:var(--text-sub);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(subLine)}</div>
+            </div>
+            <span class="status-pill-badge ${presence.cls}">${escapeHtml(presence.label)}</span>
+          </div>
+        `;
+      }).join('');
+    } else {
+      const list = leaveRecords.filter(r => {
+        const stMeta = getLeaveStatusStyle(r);
+        if (leaveFilterKey !== 'ALL' && stMeta.label !== leaveFilterKey) return false;
+        if (!q) return true;
+        const blob = `${r.studentNumber} ${r.studentName} ${r.status} ${r.destination} ${r.summary} ${r.leaveType}`.toLowerCase();
+        return blob.includes(q);
+      });
+      if (!list.length) {
+        container.innerHTML = `<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">暂无请销假记录。可点击右上角「系统接入」同步或导入校方导出文件，或点击「登记请假」手动添加。</div>`;
+        return;
+      }
+      container.innerHTML = list.slice(0, 200).map(r => {
+        const stMeta = getLeaveStatusStyle(r);
+        const nextAct = LEAVE_NEXT_ACTION[r.status];
+        return `
+          <div class="leave-student-card ${stMeta.cls}" style="cursor:default;flex-direction:column;align-items:stretch;gap:6px;">
+            <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+              <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                <span class="status-dot ${stMeta.cls}"></span>
+                <strong style="font-size:14px;cursor:pointer;" onclick="openStudentDetailModal('${escapeHtml(r.studentNumber)}')">${escapeHtml(r.studentName)}</strong>
+                <span style="font-size:11.5px;color:var(--text-sub);">${escapeHtml(r.studentNumber)}</span>
+              </div>
+              <span class="status-pill-badge ${stMeta.cls}">${escapeHtml(r.status)}</span>
+            </div>
+            <div style="font-size:12px;color:var(--text-sub);line-height:1.45;">
+              ${escapeHtml(formatLeaveRange(r))} · ${escapeHtml(r.leaveType || '请假')}${r.destination ? ` · 去向：${escapeHtml(r.destination)}` : ''}${r.summary ? `<br>事由：${escapeHtml(r.summary)}` : ''}
+            </div>
+            <div style="display:flex;justify-content:flex-end;gap:6px;">
+              ${nextAct ? `<button class="flat-btn sm soft" onclick="advanceLeaveRecord('${escapeHtml(r.id)}')">${nextAct.label}</button>` : ''}
+              <button class="flat-btn sm" style="color:var(--wrong);" onclick="deleteLeaveRecord('${escapeHtml(r.id)}')">删除</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+    }
+  }
+
+  function openLeaveConnectModal() {
+    const gw = appConfig.leaveGateway || { baseUrl: '', listPath: '/leaves' };
+    document.getElementById('leaveGwBaseUrl').value = gw.baseUrl || '';
+    document.getElementById('leaveGwListPath').value = gw.listPath || '/leaves';
+    document.getElementById('leaveGwToken').value = leaveSessionToken || '';
+    document.getElementById('leaveGwTestResult').textContent = '';
+    openModal('leaveConnectModal');
+  }
+
+  async function saveAndSyncLeaveGateway() {
+    const baseUrl = String(document.getElementById('leaveGwBaseUrl').value || '').trim().replace(/\/+$/, '');
+    const listPath = String(document.getElementById('leaveGwListPath').value || '/leaves').trim();
+    const token = String(document.getElementById('leaveGwToken').value || '').trim();
+    if (!baseUrl) return showToast('请填写网关或本地连接器根地址');
+    try {
+      const u = new URL(baseUrl);
+      const isLocal = ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname);
+      if (u.protocol !== 'https:' && !(u.protocol === 'http:' && isLocal)) {
+        throw new Error('远程网关必须使用 HTTPS，本机调试可使用 HTTP');
+      }
+    } catch (err) {
+      document.getElementById('leaveGwTestResult').textContent = `地址无效：${err.message}`;
+      return;
+    }
+    appConfig.leaveGateway = { baseUrl, listPath: listPath.startsWith('/') ? listPath : '/' + listPath };
+    leaveSessionToken = token;
+    saveConfig();
+    await syncLeaveFromGateway(false);
+  }
+
+  async function syncLeaveFromGateway(fromQuickBar = false) {
+    const gw = appConfig.leaveGateway || {};
+    if (!gw.baseUrl) return openLeaveConnectModal();
+    const resEl = document.getElementById('leaveGwTestResult');
+    if (resEl) resEl.textContent = '正在从请销假系统拉取数据...';
+    if (fromQuickBar) showToast('正在同步请销假数据...');
+    try {
+      const url = gw.baseUrl.replace(/\/+$/, '') + (gw.listPath || '/leaves');
+      const headers = { 'Accept': 'application/json' };
+      if (leaveSessionToken) headers['Authorization'] = `Bearer ${leaveSessionToken}`;
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), 10000);
+      const resp = await fetch(url, { headers, cache: 'no-store', signal: ctrl.signal });
+      clearTimeout(timer);
+      if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+      const data = await resp.json();
+      const rows = Array.isArray(data) ? data : (Array.isArray(data.records) ? data.records : (Array.isArray(data.data?.rows) ? data.data.rows : null));
+      if (!rows) throw new Error('返回数据中未找到 records 数组');
+      const stats = await mergeLeaveRecords(rows.map(r => ({ ...r, source: 'school' })));
+      leaveLastSyncText = `已同步 ${new Date().toLocaleTimeString().slice(0, 5)}`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">同步成功：新增 ${stats.added} 条，更新 ${stats.updated} 条（共 ${stats.total} 条）</span>`;
+      showToast(`同步成功：新增 ${stats.added} 条，更新 ${stats.updated} 条`);
+      renderLeavePane();
+      renderHomePane();
+    } catch (err) {
+      const msg = `同步失败：${err.message || '网络不可达'}`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(msg)}</span>`;
+      showToast(msg, 3000);
+    }
+  }
+
+  async function handleImportLeaveFile(event) {
+    const file = event.target.files && event.target.files[0];
+    event.target.value = '';
+    if (!file) return;
+    try {
+      let incoming = [];
+      if (/\.json$/i.test(file.name)) {
+        const parsed = JSON.parse(await file.text());
+        incoming = Array.isArray(parsed) ? parsed : (parsed.records || parsed.leaves || []);
+      } else {
+        const buf = await file.arrayBuffer();
+        let text = new TextDecoder('utf-8').decode(buf);
+        if (text.includes('\uFFFD')) {
+          try { text = new TextDecoder('gb18030').decode(buf); } catch (e) {}
+        }
+        text = text.replace(/^\uFEFF/, '');
+        const rows = parseCsvText(text);
+        if (rows.length < 2) throw new Error('CSV 至少需要表头和 1 行记录');
+        const headers = rows[0].map(h => h.replace(/[\s_\-（）()：:]+/g, '').toLowerCase());
+        const findCol = (aliases) => headers.findIndex(h => aliases.some(a => h.includes(a)));
+        const cNum = findCol(['学号', 'studentnumber', 'studentid', '编号']);
+        const cName = findCol(['姓名', 'studentname', '名字']);
+        const cStart = findCol(['离校时间', '开始时间', '请假开始', 'startat', 'start']);
+        const cEnd = findCol(['返校时间', '结束时间', '请假结束', 'endat', 'end']);
+        const cStatus = findCol(['流程状态', '请假状态', '状态', 'status', 'state']);
+        const cDest = findCol(['去向', '目的地', 'destination']);
+        const cReason = findCol(['事由', '请假原因', '原因', 'summary', 'reason']);
+        const cType = findCol(['假别', '请假类型', '类型', 'leavetype']);
+        if (cNum < 0) throw new Error('未识别到「学号」列');
+        incoming = rows.slice(1).map((r, i) => ({
+          studentNumber: r[cNum],
+          studentName: cName >= 0 ? r[cName] : '',
+          startAt: cStart >= 0 ? r[cStart] : '',
+          endAt: cEnd >= 0 ? r[cEnd] : '',
+          status: cStatus >= 0 ? r[cStatus] : '请假中',
+          destination: cDest >= 0 ? r[cDest] : '',
+          summary: cReason >= 0 ? r[cReason] : '',
+          leaveType: cType >= 0 ? r[cType] : '事假',
+          source: 'csv'
+        }));
+      }
+      if (!incoming.length) throw new Error('文件中未找到有效的请销假记录');
+      const stats = await mergeLeaveRecords(incoming);
+      leaveLastSyncText = `已导入 ${new Date().toLocaleTimeString().slice(0, 5)}`;
+      closeModal('leaveConnectModal');
+      showToast(`导入成功：新增 ${stats.added} 条，更新 ${stats.updated} 条`);
+      renderLeavePane();
+      renderHomePane();
+    } catch (err) {
+      showToast(`导入请销假失败：${err.message}`, 3200);
+    }
+  }
+
+  function openAddLeaveModal() {
+    if (!allStudents.length) return showToast('请先导入学生数据包');
+    const sel = document.getElementById('addLeaveStudentSel');
+    sel.innerHTML = allStudents.map(s => `<option value="${escapeHtml(s.studentId)}">${escapeHtml(s.name)}（${escapeHtml(s.studentId)}）</option>`).join('');
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const toLocalInput = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    const later = new Date(now.getTime() + 24 * 3600 * 1000);
+    document.getElementById('addLeaveStart').value = toLocalInput(now);
+    document.getElementById('addLeaveEnd').value = toLocalInput(later);
+    document.getElementById('addLeaveDest').value = '';
+    document.getElementById('addLeaveSummary').value = '';
+    openModal('addLeaveModal');
+  }
+
+  async function submitManualLeave() {
+    const sid = document.getElementById('addLeaveStudentSel').value;
+    const stu = studentById.get(sid);
+    if (!stu) return showToast('请选择学生');
+    const startAt = document.getElementById('addLeaveStart').value;
+    const endAt = document.getElementById('addLeaveEnd').value;
+    if (!startAt || !endAt || endAt <= startAt) return showToast('请填写有效的起止时间（结束时间须晚于开始时间）');
+    const rec = normalizeLeaveRecord({
+      id: `manual_${Date.now()}`,
+      studentNumber: stu.studentId,
+      studentName: stu.name,
+      leaveType: document.getElementById('addLeaveTypeSel').value,
+      status: document.getElementById('addLeaveStatusSel').value,
+      startAt,
+      endAt,
+      destination: document.getElementById('addLeaveDest').value,
+      summary: document.getElementById('addLeaveSummary').value,
+      source: 'manual'
+    });
+    leaveRecords.unshift(rec);
+    await saveLeaveRecordsToIdb();
+    closeModal('addLeaveModal');
+    showToast(`已登记 ${stu.name} 的请假记录`);
+    renderLeavePane();
+    renderHomePane();
+  }
+
+  async function advanceLeaveRecord(id) {
+    const rec = leaveRecords.find(r => r.id === id);
+    if (!rec) return;
+    const act = LEAVE_NEXT_ACTION[rec.status];
+    if (!act) return;
+    rec.status = act.next;
+    await saveLeaveRecordsToIdb();
+    showToast(`已更新为：${act.next}`);
+    renderLeavePane();
+    renderHomePane();
+  }
+
+  async function quickCloseLeave(id, refreshDetail = false) {
+    const rec = leaveRecords.find(r => r.id === id);
+    if (!rec) return;
+    rec.status = '已销假';
+    await saveLeaveRecordsToIdb();
+    showToast(`已确认 ${rec.studentName} 销假（恢复在校）`);
+    if (refreshDetail && currentDetailStudentId) openStudentDetailModal(currentDetailStudentId);
+    if (currentBottomTab === 'leave') renderLeavePane();
+    renderHomePane();
+  }
+
+  async function deleteLeaveRecord(id) {
+    if (!confirm('确定删除这条请销假记录吗？')) return;
+    leaveRecords = leaveRecords.filter(r => r.id !== id);
+    await saveLeaveRecordsToIdb();
+    showToast('已删除该条记录');
+    renderLeavePane();
+    renderHomePane();
+  }
+
+  function exportLeaveRecordsJson() {
+    downloadTextFile(`StuPhoto_leaves_${todayStr()}.json`, JSON.stringify({ schema: 'stuphoto-leaves-v1', exportedAt: new Date().toISOString(), records: leaveRecords }, null, 2), 'application/json');
+    showToast(`已导出 ${leaveRecords.length} 条请销假记录`);
+  }
+
+  async function clearAllLeaveRecords() {
+    if (!leaveRecords.length) return showToast('当前没有请销假记录');
+    if (!confirm(`确定清空全部 ${leaveRecords.length} 条请销假记录吗？`)) return;
+    leaveRecords = [];
+    await saveLeaveRecordsToIdb();
+    closeModal('leaveConnectModal');
+    showToast('已清空请销假记录');
+    renderLeavePane();
+    renderHomePane();
+  }
+
+  // ==========================================================
+  // TAB 5: 统计
   // ==========================================================
   function renderStatsPane() {
     const body = document.getElementById('statsPaneBody');
@@ -2924,6 +3454,10 @@
           });
           return rec;
         });
+
+      if (Array.isArray(parsed.leaves) && parsed.leaves.length > 0) {
+        await mergeLeaveRecords(parsed.leaves);
+      }
 
       await processStudentImportWithDiffCheck(normalized, {
         packName: parsed.packName || file.name.replace(/\.json$/i, ''),
@@ -3744,6 +4278,8 @@
       await reloadStudentsFromIdb();
       const savedMeta = await idbGetKv('packMeta');
       if (savedMeta) packMeta = savedMeta;
+      const savedLeaves = await idbGetKv('leaveRecords');
+      if (Array.isArray(savedLeaves)) leaveRecords = savedLeaves;
     } catch (e) {
       console.error('IndexedDB init error:', e);
     }
@@ -3826,6 +4362,19 @@
     setExamCount,
     startMockExam,
     reviewExamWrongs,
+    switchLeaveSubView,
+    setLeaveFilter,
+    openLeaveConnectModal,
+    saveAndSyncLeaveGateway,
+    syncLeaveFromGateway,
+    handleImportLeaveFile,
+    openAddLeaveModal,
+    submitManualLeave,
+    advanceLeaveRecord,
+    quickCloseLeave,
+    deleteLeaveRecord,
+    exportLeaveRecordsJson,
+    clearAllLeaveRecords,
     changeCalendarMonth,
     resetCalendarToThisMonth,
     selectCalendarDate,
