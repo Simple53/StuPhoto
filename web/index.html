@@ -2370,46 +2370,58 @@
 
       <!-- 接入方式切换 -->
       <div class="seg-group" style="display:flex;">
-        <button class="seg-btn active" style="flex:1;" id="btnLeaveModeEmap" onclick="switchLeaveConnectMode('emap')">自动同步 (直连校方)</button>
+        <button class="seg-btn active" style="flex:1;" id="btnLeaveModeEmap" onclick="switchLeaveConnectMode('emap')">油猴插件 · 6h自动同步</button>
         <button class="seg-btn" style="flex:1;" id="btnLeaveModeGateway" onclick="switchLeaveConnectMode('gateway')">自定义网关</button>
       </div>
 
-      <!-- 本机同步连接器与校方会话状态栏 -->
+      <!-- 油猴插件与定时同步状态栏 -->
       <div id="leaveBridgeStatusBox" style="padding:9px 11px;border-radius:8px;background:var(--bg);border:1px solid var(--border);display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--text-sub);">
         <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-          <span id="leaveBridgeStatusText">正在检测本机自动同步服务 (127.0.0.1:4176)...</span>
+          <span id="leaveBridgeStatusText">正在检测 Tampermonkey 同步插件...</span>
           <button type="button" class="flat-btn sm" style="padding:3px 8px;font-size:11px;" onclick="refreshLeaveBridgeStatus()">刷新状态</button>
         </div>
-        <div id="leaveCryptoStatusBox" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;border-top:1px dashed var(--border);padding-top:6px;">
+        <div id="leaveAutoScheduleRow" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;border-top:1px dashed var(--border);padding-top:6px;">
+          <span id="leaveAutoScheduleText">自动同步：每 6 小时自动静默拉取</span>
+          <select id="leaveAutoSyncHoursSel" class="flat-select" style="width:auto;padding:2px 8px;font-size:11.5px;" onchange="changeLeaveAutoSyncHours(this.value)">
+            <option value="0">关闭自动</option>
+            <option value="1">每 1 小时</option>
+            <option value="3">每 3 小时</option>
+            <option value="6" selected>每 6 小时</option>
+            <option value="12">每 12 小时</option>
+            <option value="24">每 24 小时</option>
+          </select>
+        </div>
+        <div id="leaveCryptoStatusBox" style="display:none;justify-content:space-between;align-items:center;gap:8px;font-size:11.5px;border-top:1px dashed var(--border);padding-top:6px;">
           <span id="leaveCryptoStatusText">本机未保存加密凭据</span>
           <button type="button" class="flat-btn sm" id="btnClearEncryptedLeaveAuth" style="display:none;color:var(--wrong);border-color:#fecaca;padding:3px 8px;font-size:11px;" onclick="clearEncryptedLeaveCredentials()">清除加密会话</button>
         </div>
       </div>
 
-      <!-- 模式 1：全自动请求校方系统（手机 App 原生 / 浏览器扩展 / 本机连接器自动调度） -->
+      <!-- 模式 1：Tampermonkey 油猴插件自动同步（零黑框、支持 GitHub 自动更新、每 6h 自动静默拉取） -->
       <div id="leaveConnectPaneEmap" style="display:flex;flex-direction:column;gap:9px;">
-        <div id="leaveAutoGuideBox" style="padding:9px 10px;border-radius:8px;background:var(--primary-light);border:1px solid var(--primary-border);font-size:11.5px;color:var(--primary);line-height:1.6;">
-          <strong>全自动直连校方请销假接口（无需复制表格、无需开黑框）：</strong><br>
-          • <strong>电脑浏览器（推荐）</strong>：加载项目 <code>extension</code> 文件夹为 Edge/Chrome 扩展，直接复用本浏览器校方登录态；<br>
-          • <strong>手机 App</strong>：内置原生登录与直连同步，出门在外一键拉取；<br>
-          • <strong>备用</strong>：也可运行 <code>启动请销假自动同步.bat</code> 桥接。
+        <div style="padding:9px 10px;border-radius:8px;background:var(--primary-light);border:1px solid var(--primary-border);font-size:11.5px;color:var(--primary);line-height:1.6;">
+          <strong>零黑框 · 自动 6 小时同步方案（支持 GitHub 自动更新）：</strong><br>
+          1. 浏览器安装 <strong>Tampermonkey（篡改猴）</strong> 后，点下方 <strong>「安装/更新同步脚本」</strong>（仅需一次，后续自动从 GitHub 更新）；<br>
+          2. 保持浏览器里登录过一次校方请销假系统（直接复用浏览器登录态，无需单独输密码）；<br>
+          3. 之后打开网页即<strong>每 6 小时自动静默拉取全量记录</strong>，也可随时点「立即同步」。
         </div>
-        <div>
-          <div style="font-size:12px;font-weight:800;color:var(--text-sub);margin-bottom:4px;">校方请销假入口地址（默认已填好，一般无需修改）</div>
-          <input id="leaveEmapEntryUrl" type="password" class="leave-input" placeholder="https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review">
-        </div>
-        <label class="toggle-row" style="border-top:none;padding:2px 0;">
-          <span>加密记住校方登录态（本机 DPAPI/AES-GCM，非明文，随时可删）</span>
-          <input type="checkbox" id="leaveRememberEmap" checked>
-        </label>
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
-          <button class="flat-btn soft sm" onclick="bridgeOpenSchoolLogin()">1. 打开校方登录 ↗</button>
-          <button class="flat-btn primary sm" id="btnBridgeSyncAll" onclick="bridgeAutoSyncLeaves()">2. 一键拉取全部记录</button>
+          <a class="flat-btn soft sm" href="./stuphoto-leave-sync.user.js" target="_blank" rel="noopener" style="text-align:center;text-decoration:none;display:inline-flex;align-items:center;justify-content:center;">安装 / 更新油猴脚本 ↗</a>
+          <button class="flat-btn sm" onclick="openSchoolLoginNoReferer()">打开校方登录页 ↗</button>
         </div>
+        <button class="flat-btn primary sm" id="btnBridgeSyncAll" style="width:100%;" onclick="triggerAutoLeaveSync(false)">立即同步全部请销假记录</button>
 
         <details style="border-top:1px dashed var(--border);padding-top:8px;">
-          <summary style="font-size:11.5px;font-weight:700;color:var(--text-sub);cursor:pointer;">离线/备用方式（导入 CSV/JSON 文件或手动粘贴）</summary>
+          <summary style="font-size:11.5px;font-weight:700;color:var(--text-sub);cursor:pointer;">高级 / 离线备用（入口地址、本机连接器、导入 CSV/JSON）</summary>
           <div style="display:flex;flex-direction:column;gap:8px;margin-top:8px;">
+            <div>
+              <div style="font-size:11.5px;font-weight:700;color:var(--text-sub);margin-bottom:4px;">校方请销假入口地址</div>
+              <input id="leaveEmapEntryUrl" type="password" class="leave-input" placeholder="https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review">
+            </div>
+            <label class="toggle-row" style="border-top:none;padding:2px 0;">
+              <span>加密记住入口地址（本机 AES-GCM，非明文）</span>
+              <input type="checkbox" id="leaveRememberEmap" checked>
+            </label>
             <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
               <label class="flat-btn sm" style="cursor:pointer;">
                 <span>导入 CSV/JSON 文件</span>

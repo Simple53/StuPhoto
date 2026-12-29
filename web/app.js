@@ -2835,8 +2835,240 @@
   }
 
   const LOCAL_LEAVE_BRIDGE_URL = 'http://127.0.0.1:4176';
+  const STORAGE_KEY_LEAVE_AUTO_SYNC_AT = 'StuPhoto_last_auto_leave_sync_at';
   let localBridgeToken = '';
   let bridgeLoginPollTimer = null;
+  let tmPluginReady = false;
+  let tmPluginVersion = '';
+  let leaveSyncInFlight = false;
+  let pendingRetryAfterLogin = false;
+  let leaveAutoSyncIntervalTimer = null;
+  const tmPendingRequests = new Map();
+
+  function getLeaveAutoSyncHours() {
+    const v = Number(appConfig.leaveAutoSyncHours);
+    if (Number.isFinite(v) && v >= 0) return v;
+    return 6; // 默认每 6 小时自动静默同步
+  }
+
+  function getLastAutoLeaveSyncAt() {
+    try { return Number(localStorage.getItem(STORAGE_KEY_LEAVE_AUTO_SYNC_AT) || 0) || 0; } catch (e) { return 0; }
+  }
+
+  function setLastAutoLeaveSyncAt(ts) {
+    try { localStorage.setItem(STORAGE_KEY_LEAVE_AUTO_SYNC_AT, String(ts)); } catch (e) {}
+  }
+
+  function updateLeaveAutoScheduleUI() {
+    const hours = getLeaveAutoSyncHours();
+    const sel = document.getElementById('leaveAutoSyncHoursSel');
+    if (sel) sel.value = String(hours);
+    const txt = document.getElementById('leaveAutoScheduleText');
+    if (!txt) return;
+    if (hours <= 0) {
+      txt.textContent = '自动定时同步：已关闭（仅手动点击同步）';
+      return;
+    }
+    const lastAt = getLastAutoLeaveSyncAt();
+    if (!lastAt) {
+      txt.textContent = `自动同步：每 ${hours} 小时自动静默拉取（就绪后立即同步）`;
+      return;
+    }
+    const nextAt = lastAt + hours * 3600 * 1000;
+    const remainMin = Math.max(0, Math.ceil((nextAt - Date.now()) / 60000));
+    const remainStr = remainMin >= 60
+      ? `${Math.floor(remainMin / 60)}小时${remainMin % 60 ? (remainMin % 60) + '分' : ''}`
+      : `${remainMin}分钟`;
+    txt.textContent = remainMin === 0
+      ? `自动同步：每 ${hours} 小时 · 即将自动拉取`
+      : `自动同步：每 ${hours} 小时 · 下次约 ${remainStr} 后`;
+  }
+
+  function changeLeaveAutoSyncHours(val) {
+    const h = Math.max(0, Number(val) || 0);
+    appConfig.leaveAutoSyncHours = h;
+    saveConfig();
+    updateLeaveAutoScheduleUI();
+    showToast(h > 0 ? `已设为每 ${h} 小时自动同步请销假记录` : '已关闭定时自动同步', 2200);
+    if (h > 0) maybeRunScheduledLeaveSync();
+  }
+
+  function openSchoolLoginNoReferer() {
+    const rawUrl = String(document.getElementById('leaveEmapEntryUrl')?.value || '').trim() || leaveEmapEntryUrl || DEFAULT_NNU_EMAP_URL;
+    pendingRetryAfterLogin = true;
+    openUrlNoReferrer(rawUrl);
+    const resEl = document.getElementById('leaveGwTestResult');
+    if (resEl) {
+      resEl.innerHTML = `<span style="color:var(--primary);font-weight:700;">已无 Referer 打开校方请销假页！</span><br>在浏览器完成统一身份认证登录后，<strong>切回本页即会自动拉取全部记录</strong>（无需复制表格）。`;
+    }
+  }
+
+  function probeTampermonkeyPlugin(timeoutMs = 700) {
+    if (tmPluginReady) return Promise.resolve({ ready: true, version: tmPluginVersion });
+    return new Promise((resolve) => {
+      let settled = false;
+      const onMsg = (ev) => {
+        if (ev.source !== window || !ev.data || ev.data.type !== 'STUPHOTO_PLUGIN_READY') return;
+        tmPluginReady = true;
+        tmPluginVersion = String(ev.data.version || '1.0.0');
+        if (!settled) {
+          settled = true;
+          window.removeEventListener('message', onMsg);
+          resolve({ ready: true, version: tmPluginVersion });
+        }
+      };
+      window.addEventListener('message', onMsg);
+      window.postMessage({ type: 'STUPHOTO_PLUGIN_PING' }, '*');
+      setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          window.removeEventListener('message', onMsg);
+          resolve({ ready: tmPluginReady, version: tmPluginVersion });
+        }
+      }, timeoutMs);
+    });
+  }
+
+  function requestLeavesFromPlugin(studentIds, days = 90, timeoutMs = 90000) {
+    return new Promise((resolve, reject) => {
+      const requestId = `tm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+      const timer = setTimeout(() => {
+        tmPendingRequests.delete(requestId);
+        reject(new Error('油猴插件同步超时，请检查校园网连接'));
+      }, timeoutMs);
+      tmPendingRequests.set(requestId, { resolve, reject, timer });
+      window.postMessage({
+        type: 'STUPHOTO_SYNC_REQUEST',
+        requestId,
+        studentIds,
+        days
+      }, '*');
+    });
+  }
+
+  window.addEventListener('message', (ev) => {
+    if (ev.source !== window || !ev.data || typeof ev.data !== 'object') return;
+    if (ev.data.type === 'STUPHOTO_PLUGIN_READY') {
+      const firstReady = !tmPluginReady;
+      tmPluginReady = true;
+      tmPluginVersion = String(ev.data.version || '1.0.0');
+      updateLeaveAutoScheduleUI();
+      if (firstReady) {
+        setTimeout(() => maybeRunScheduledLeaveSync(), 600);
+      }
+      return;
+    }
+    if (ev.data.type === 'STUPHOTO_SYNC_RESPONSE') {
+      const req = tmPendingRequests.get(ev.data.requestId);
+      if (!req) return;
+      clearTimeout(req.timer);
+      tmPendingRequests.delete(ev.data.requestId);
+      if (ev.data.ok) {
+        req.resolve({ records: ev.data.records || [], meta: ev.data.meta || {} });
+      } else {
+        const err = new Error(ev.data.error || '同步失败');
+        err.code = ev.data.code || 'SYNC_ERROR';
+        req.reject(err);
+      }
+    }
+  });
+
+  async function syncLeavesViaPlugin(isSilent = false) {
+    if (leaveSyncInFlight) return false;
+    leaveSyncInFlight = true;
+    const resEl = document.getElementById('leaveGwTestResult');
+    const btnTop = document.getElementById('btnLeaveAutoSyncTop');
+    const btnModal = document.getElementById('btnBridgeSyncAll');
+    if (btnTop) { btnTop.disabled = true; btnTop.textContent = '同步中...'; }
+    if (btnModal) { btnModal.disabled = true; btnModal.textContent = '正在拉取...'; }
+    if (resEl && !isSilent) {
+      resEl.innerHTML = `<span style="color:var(--primary);">正在通过油猴插件并发拉取校方请假审核、销假审核与查询统计...</span>`;
+    }
+    try {
+      const studentIds = allStudents.map(s => String(s.studentId || '').trim()).filter(Boolean);
+      const { records, meta } = await requestLeavesFromPlugin(studentIds, 90);
+      const stats = await mergeLeaveRecords(records);
+      setLastAutoLeaveSyncAt(Date.now());
+      pendingRetryAfterLogin = false;
+      const syncTimeStr = meta.syncedAt || new Date().toLocaleTimeString().slice(0, 5);
+      leaveLastSyncText = `${isSilent ? '自动' : '插件'}同步 ${syncTimeStr}`;
+      const detailText = `同步成功 (${meta.elapsedSec ?? '-'}s)：新增 ${stats.added} 条，更新 ${stats.updated} 条（共 ${stats.total} 条｜请假审核 ${meta.reviewCount ?? 0} · 销假审核 ${meta.returnCount ?? 0} · 查询统计 ${meta.queryCount ?? 0}）`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">${escapeHtml(detailText)}</span>`;
+      if (!isSilent) {
+        showToast(`已自动同步 ${records.length} 条校方请销假记录`, 2800);
+      }
+      renderLeavePane();
+      renderHomePane();
+      updateLeaveAutoScheduleUI();
+      return true;
+    } catch (err) {
+      if (err && err.code === 'LOGIN_REQUIRED') {
+        pendingRetryAfterLogin = true;
+        if (!isSilent) {
+          openLeaveConnectModal();
+          if (resEl) {
+            resEl.innerHTML = `<span style="color:var(--warn);font-weight:700;">校方登录已过期或尚未登录。</span>请点上方 <strong>「打开校方登录页 ↗」</strong> 完成登录，切回本页即自动拉取！`;
+          }
+          showToast('请先在浏览器登录一次校方系统，切回本页自动同步', 3400);
+        }
+        return false;
+      }
+      if (!isSilent) {
+        if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">同步失败：${escapeHtml(err.message || '未知错误')}</span>`;
+        showToast(`同步失败：${err.message || '未知错误'}`, 3200);
+      }
+      return false;
+    } finally {
+      leaveSyncInFlight = false;
+      if (btnTop) { btnTop.disabled = false; btnTop.textContent = '一键同步'; }
+      if (btnModal) { btnModal.disabled = false; btnModal.textContent = '立即同步全部请销假记录'; }
+    }
+  }
+
+  async function maybeRunScheduledLeaveSync(forceOnLoginReturn = false) {
+    if (leaveSyncInFlight) return;
+    const hours = getLeaveAutoSyncHours();
+    if (!forceOnLoginReturn && hours <= 0) return;
+    const lastAt = getLastAutoLeaveSyncAt();
+    const due = forceOnLoginReturn || !lastAt || (Date.now() - lastAt >= hours * 3600 * 1000);
+    if (!due) {
+      updateLeaveAutoScheduleUI();
+      return;
+    }
+    const plug = await probeTampermonkeyPlugin(600);
+    if (plug.ready) {
+      await syncLeavesViaPlugin(true);
+      return;
+    }
+    // 兼容：若用户启动了本机连接器也支持静默 6h 自动同步
+    try {
+      await ensureLocalBridgeBootstrap();
+      await bridgeAutoSyncLeaves(false);
+      setLastAutoLeaveSyncAt(Date.now());
+      updateLeaveAutoScheduleUI();
+    } catch (e) {}
+  }
+
+  function initLeaveAutoSyncScheduler() {
+    updateLeaveAutoScheduleUI();
+    probeTampermonkeyPlugin(1200).then((p) => {
+      if (p.ready) maybeRunScheduledLeaveSync(false);
+    });
+    if (leaveAutoSyncIntervalTimer) clearInterval(leaveAutoSyncIntervalTimer);
+    // 每 10 分钟检查一次是否达到 6 小时同步周期
+    leaveAutoSyncIntervalTimer = setInterval(() => {
+      if (!document.hidden) maybeRunScheduledLeaveSync(false);
+    }, 10 * 60 * 1000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) {
+        if (pendingRetryAfterLogin) {
+          maybeRunScheduledLeaveSync(true);
+        } else {
+          maybeRunScheduledLeaveSync(false);
+        }
+      }
+    });
+  }
 
   async function bridgeFetch(path, options = {}) {
     const ctrl = new AbortController();
@@ -2872,180 +3104,29 @@
     return res.data;
   }
 
-  // ==========================================================
-  // 三通道自动直连调度：1. Android 原生 App > 2. Edge/Chrome 扩展 > 3. 本机连接器
-  // ==========================================================
-  let extReqSeq = 1;
-  const extPending = new Map();
-  let nativeStatusResolver = null;
-  let nativeSyncResolver = null;
-
-  window.addEventListener('message', (event) => {
-    if (event.source !== window) return;
-    const msg = event.data;
-    if (!msg || msg.source !== 'STUPHOTO_EXT' || !msg.id) return;
-    const item = extPending.get(msg.id);
-    if (!item) return;
-    extPending.delete(msg.id);
-    clearTimeout(item.timer);
-    if (msg.ok) {
-      item.resolve(msg.data);
-    } else {
-      const err = new Error(msg.error || '扩展同步失败');
-      err.code = msg.code;
-      item.reject(err);
-    }
-  });
-
-  function hasAndroidNativeSync() {
-    try {
-      return Boolean(window.AndroidApp && typeof window.AndroidApp.supportsNativeLeaveSync === 'function' && window.AndroidApp.supportsNativeLeaveSync());
-    } catch (e) {
-      return false;
-    }
-  }
-
-  function hasBrowserExtension() {
-    return Boolean(document.documentElement && document.documentElement.dataset && document.documentElement.dataset.stuphotoExtVersion);
-  }
-
-  function sendToExtension(action, payload = {}, timeoutMs = 90000) {
-    return new Promise((resolve, reject) => {
-      const id = `ext_${Date.now()}_${extReqSeq++}`;
-      const timer = setTimeout(() => {
-        extPending.delete(id);
-        reject(new Error('扩展响应超时，请确认浏览器扩展已启用'));
-      }, timeoutMs);
-      extPending.set(id, { resolve, reject, timer });
-      window.postMessage({ source: 'STUPHOTO_PAGE', id, action, payload }, '*');
-    });
-  }
-
-  window.onNativeLeaveStatus = function (jsonStr) {
-    try {
-      const data = JSON.parse(jsonStr || '{}');
-      if (nativeStatusResolver) {
-        const fn = nativeStatusResolver;
-        nativeStatusResolver = null;
-        fn(data);
-      }
-    } catch (e) {}
-  };
-
-  window.onNativeLeaveLoginDone = function (jsonStr) {
-    try {
-      const data = JSON.parse(jsonStr || '{}');
-      refreshLeaveBridgeStatus();
-      const resEl = document.getElementById('leaveGwTestResult');
-      if (data.loggedIn) {
-        if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">校方登录成功！正在自动拉取全部记录...</span>`;
-        showToast('校方登录成功，正在自动同步...', 2200);
-        bridgeAutoSyncLeaves(false);
-      } else if (resEl) {
-        resEl.innerHTML = `<span style="color:var(--warn);">登录窗口已关闭，暂未检测到校方会话，请重新登录后再同步。</span>`;
-      }
-    } catch (e) {}
-  };
-
-  window.onNativeLeaveSyncResult = function (jsonStr) {
-    try {
-      const res = JSON.parse(jsonStr || '{}');
-      if (nativeSyncResolver) {
-        const fn = nativeSyncResolver;
-        nativeSyncResolver = null;
-        fn(res);
-      }
-    } catch (e) {
-      if (nativeSyncResolver) {
-        const fn = nativeSyncResolver;
-        nativeSyncResolver = null;
-        fn({ ok: false, error: '原生返回数据解析失败' });
-      }
-    }
-  };
-
-  function nativeCheckStatus(timeoutMs = 10000) {
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        nativeStatusResolver = null;
-        resolve({ ok: true, online: true, loggedIn: false });
-      }, timeoutMs);
-      nativeStatusResolver = (data) => {
-        clearTimeout(timer);
-        resolve(data || { ok: true, online: true, loggedIn: false });
-      };
-      window.AndroidApp.checkSchoolLoginStatus();
-    });
-  }
-
-  function nativeSyncLeaves(studentIds, days = 90, timeoutMs = 120000) {
-    return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
-        nativeSyncResolver = null;
-        reject(new Error('同步超时，请检查网络连接后重试'));
-      }, timeoutMs);
-      nativeSyncResolver = (res) => {
-        clearTimeout(timer);
-        if (res && res.ok) {
-          resolve(res.data || {});
-        } else {
-          const err = new Error(res?.error || '原生同步失败');
-          err.code = res?.code;
-          reject(err);
-        }
-      };
-      window.AndroidApp.syncSchoolLeavesNative(JSON.stringify(studentIds || []), days);
-    });
-  }
-
   async function refreshLeaveBridgeStatus() {
     const el = document.getElementById('leaveBridgeStatusText');
     const clearBtn = document.getElementById('btnClearEncryptedLeaveAuth');
     const cryptoEl = document.getElementById('leaveCryptoStatusText');
-    if (el) el.innerHTML = `<span style="color:var(--text-muted);">正在检测自动同步通道...</span>`;
+    const cryptoBox = document.getElementById('leaveCryptoStatusBox');
+    updateLeaveAutoScheduleUI();
+    if (el) el.innerHTML = `<span style="color:var(--text-muted);">正在检测 Tampermonkey 同步插件...</span>`;
 
-    // 通道 1：Android 原生 App
-    if (hasAndroidNativeSync()) {
-      const st = await nativeCheckStatus();
-      const logged = Boolean(st && st.loggedIn);
+    // 1. 优先检测 Tampermonkey 油猴插件
+    const plug = await probeTampermonkeyPlugin(700);
+    if (plug.ready) {
       if (el) {
-        el.innerHTML = logged
-          ? `<span style="color:var(--correct);font-weight:800;">● 手机 App 原生直连就绪 · 校方已登录</span>`
-          : `<span style="color:var(--warn);font-weight:800;">● 手机 App 原生通道就绪 · 待登录校方账号</span>`;
+        const hrs = getLeaveAutoSyncHours();
+        el.innerHTML = `<span style="color:var(--correct);font-weight:800;">● 油猴同步插件已就绪 (v${escapeHtml(plug.version)})</span>${hrs > 0 ? ` · 每 ${hrs}h 自动同步` : ''}`;
       }
-      if (cryptoEl) {
-        cryptoEl.innerHTML = logged
-          ? `<span style="color:var(--correct);font-weight:700;">会话保存在 App 独立私有沙盒中（支持一键清除）</span>`
-          : `<span>手机端独立直连校方接口，无需电脑或黑框</span>`;
-      }
-      if (clearBtn) clearBtn.style.display = logged ? 'inline-flex' : 'none';
-      return { channel: 'android', online: true, loggedIn: logged };
+      if (cryptoBox) cryptoBox.style.display = 'none';
+      return { online: true, mode: 'userscript', loggedIn: true };
     }
 
-    // 通道 2：Edge / Chrome 浏览器扩展
-    if (hasBrowserExtension()) {
-      try {
-        const st = await sendToExtension('CHECK_STATUS', {}, 10000);
-        const logged = Boolean(st && st.loggedIn);
-        if (el) {
-          el.innerHTML = logged
-            ? `<span style="color:var(--correct);font-weight:800;">● 浏览器扩展已就绪 · 校方已登录（零黑框直连）</span>`
-            : `<span style="color:var(--warn);font-weight:800;">● 浏览器扩展已就绪 · 待登录校方账号</span>`;
-        }
-        if (cryptoEl) {
-          cryptoEl.innerHTML = logged
-            ? `<span style="color:var(--correct);font-weight:700;">直接复用当前浏览器校方会话（无需二次保存密码）</span>`
-            : `<span>点「1. 打开校方登录」在本浏览器登录一次即可</span>`;
-        }
-        if (clearBtn) clearBtn.style.display = logged ? 'inline-flex' : 'none';
-        return { channel: 'extension', online: true, loggedIn: logged };
-      } catch (e) {}
-    }
-
-    // 通道 3：本机连接器 (127.0.0.1:4176)
+    // 2. 兼容检测本机连接器
     try {
       const boot = await ensureLocalBridgeBootstrap();
-      const chk = await bridgeFetch('/session/check', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 8000 });
+      const chk = await bridgeFetch('/session/check', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 5000 });
       const logged = Boolean(chk.ok && chk.data && chk.data.loggedIn);
       const hasEnc = Boolean((chk.data && chk.data.hasEncryptedSession) || boot.hasEncryptedSession);
       if (el) {
@@ -3053,16 +3134,17 @@
           ? `<span style="color:var(--correct);font-weight:800;">● 本机连接器在线 · 校方已登录</span>`
           : `<span style="color:var(--warn);font-weight:800;">● 本机连接器在线 · 待登录校方账号</span>`;
       }
-      if (hasEnc && cryptoEl) {
+      if (hasEnc && cryptoEl && cryptoBox) {
+        cryptoBox.style.display = 'flex';
         cryptoEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">已加密保存校方会话（本机 DPAPI，非明文）</span>`;
         if (clearBtn) clearBtn.style.display = 'inline-flex';
       }
-      return { channel: 'bridge', online: true, loggedIn: logged, hasEncryptedSession: hasEnc };
+      return { online: true, mode: 'bridge', loggedIn: logged, hasEncryptedSession: hasEnc };
     } catch (e) {
       if (el) {
-        el.innerHTML = `<span style="color:var(--wrong);font-weight:800;">● 未检测到同步扩展或本地服务</span>（推荐加载项目 <code>extension</code> 浏览器扩展，零黑框一键同步）`;
+        el.innerHTML = `<span style="color:var(--warn);font-weight:800;">● 未检测到油猴同步插件</span>（请先安装 Tampermonkey 并点下方「安装脚本」）`;
       }
-      return { channel: 'none', online: false, loggedIn: false };
+      return { online: false, mode: 'none', loggedIn: false, hasEncryptedSession: false };
     }
   }
 
@@ -3077,36 +3159,13 @@
         updateLeaveCryptoStatusUI();
       } catch (e) {}
     }
-
-    // 通道 1：Android 原生 App 内直接弹出登录页
-    if (hasAndroidNativeSync()) {
-      if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在打开校方统一身份认证页面，登录成功后将自动返回并同步...</span>`;
-      window.AndroidApp.openSchoolLoginDialog(rawUrl);
-      return;
-    }
-
-    // 通道 2：浏览器扩展直接新开无 Referer 标签页登录
-    if (hasBrowserExtension()) {
-      try {
-        await sendToExtension('OPEN_LOGIN', { entryUrl: rawUrl }, 8000);
-        if (resEl) {
-          resEl.innerHTML = `<span style="color:var(--primary);font-weight:700;">已在新标签页打开校方登录！</span>完成统一身份认证后回到本页，点 <strong>「2. 一键拉取全部记录」</strong> 即可（无需复制表格）。`;
-        }
-        return;
-      } catch (e) {
-        if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">扩展打开登录失败：${escapeHtml(e.message)}</span>`;
-        return;
-      }
-    }
-
-    // 通道 3：本机连接器
     try {
       await ensureLocalBridgeBootstrap();
     } catch (e) {
       if (resEl) {
-        resEl.innerHTML = `<span style="color:var(--wrong);font-weight:700;">未安装浏览器扩展且未启动本地服务。</span><br>推荐：打开 Edge/Chrome 的扩展管理页，开启开发人员模式，点击「加载解压缩的扩展」选中项目 <code>extension</code> 文件夹即可（10 秒装好，永久免黑框）。`;
+        resEl.innerHTML = `<span style="color:var(--wrong);font-weight:700;">本机同步服务未启动。</span>请先双击项目文件夹中的 <code>启动请销假自动同步.bat</code>（或终端运行 <code>uv run python tools/leave_bridge.py</code>），然后重试。`;
       }
-      showToast('请先加载 extension 浏览器扩展（或启动本地同步服务）', 3600);
+      showToast('请先启动本机请销假自动同步服务', 3000);
       return;
     }
     if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在打开校方统一身份认证窗口...</span>`;
@@ -3148,47 +3207,16 @@
     }
   }
 
-  async function applyAutoSyncPayload(payload, channelLabel) {
-    const resEl = document.getElementById('leaveGwTestResult');
-    const rows = Array.isArray(payload?.records) ? payload.records : [];
-    const meta = payload?.meta || {};
-    const stats = await mergeLeaveRecords(rows);
-    leaveLastSyncText = `${channelLabel} ${meta.syncedAt || new Date().toLocaleTimeString().slice(0, 5)}`;
-    const costStr = meta.elapsedSec != null ? ` · ${meta.elapsedSec}s` : '';
-    const detailText = `${channelLabel}成功：新增 ${stats.added} 条，更新 ${stats.updated} 条（共 ${stats.total} 条｜请假审核 ${meta.reviewCount ?? 0} · 销假审核 ${meta.returnCount ?? 0} · 查询统计 ${meta.queryCount ?? 0}${costStr}）`;
-    if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">${escapeHtml(detailText)}</span>`;
-    showToast(`已自动同步 ${rows.length} 条校方请销假记录`, 3000);
-    renderLeavePane();
-    renderHomePane();
-    await refreshLeaveBridgeStatus();
-  }
-
   async function bridgeAutoSyncLeaves(silentOpenOnError = true) {
     const resEl = document.getElementById('leaveGwTestResult');
     const btnTop = document.getElementById('btnLeaveAutoSyncTop');
     const btnModal = document.getElementById('btnBridgeSyncAll');
     if (btnTop) { btnTop.disabled = true; btnTop.textContent = '同步中...'; }
     if (btnModal) { btnModal.disabled = true; btnModal.textContent = '正在拉取...'; }
-    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在并发请求校方请假审核、销假审核与查询统计接口...</span>`;
-    const studentIds = allStudents.map(s => String(s.studentId || '').trim()).filter(Boolean);
-
+    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在自动请求校方请假审核、销假审核与查询统计接口...</span>`;
     try {
-      // 通道 1：Android 原生直连
-      if (hasAndroidNativeSync()) {
-        const data = await nativeSyncLeaves(studentIds, 90);
-        await applyAutoSyncPayload(data, 'App直连');
-        return true;
-      }
-
-      // 通道 2：Edge / Chrome 浏览器扩展
-      if (hasBrowserExtension()) {
-        const data = await sendToExtension('SYNC_LEAVES', { studentIds, days: 90 }, 120000);
-        await applyAutoSyncPayload(data, '扩展同步');
-        return true;
-      }
-
-      // 通道 3：本机连接器
       await ensureLocalBridgeBootstrap();
+      const studentIds = allStudents.map(s => String(s.studentId || '').trim()).filter(Boolean);
       const r = await bridgeFetch('/leaves/sync', {
         method: 'POST',
         auth: true,
@@ -3196,15 +3224,6 @@
         timeoutMs: 120000
       });
       if (r.status === 401 && r.data?.code === 'LOGIN_REQUIRED') {
-        const err = new Error('尚未登录校方系统');
-        err.code = 'LOGIN_REQUIRED';
-        throw err;
-      }
-      if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
-      await applyAutoSyncPayload(r.data, '自动同步');
-      return true;
-    } catch (err) {
-      if (err && err.code === 'LOGIN_REQUIRED') {
         if (silentOpenOnError) openLeaveConnectModal();
         await refreshLeaveBridgeStatus();
         if (resEl) {
@@ -3213,13 +3232,26 @@
         showToast('请先点击「打开校方登录」完成认证', 3000);
         return false;
       }
+      if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
+      const rows = Array.isArray(r.data?.records) ? r.data.records : [];
+      const meta = r.data?.meta || {};
+      const stats = await mergeLeaveRecords(rows);
+      leaveLastSyncText = `自动同步 ${meta.syncedAt || new Date().toLocaleTimeString().slice(0, 5)}`;
+      const detailText = `自动同步成功：新增 ${stats.added} 条，更新 ${stats.updated} 条（共 ${stats.total} 条｜请假审核 ${meta.reviewCount ?? 0} · 销假审核 ${meta.returnCount ?? 0} · 查询统计 ${meta.queryCount ?? 0}）`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:700;">${escapeHtml(detailText)}</span>`;
+      showToast(`已自动同步 ${rows.length} 条校方请销假记录`, 3000);
+      renderLeavePane();
+      renderHomePane();
+      await refreshLeaveBridgeStatus();
+      return true;
+    } catch (err) {
       const offline = /Failed to fetch|NetworkError|AbortError|未就绪/i.test(String(err.message || err));
       if (silentOpenOnError) openLeaveConnectModal();
       const msg = offline
-        ? '未检测到浏览器扩展或本机服务。推荐加载项目 extension 文件夹作为 Edge/Chrome 扩展（10 秒装好，永久免黑框）。'
+        ? '未检测到本机自动同步服务 (127.0.0.1:4176)，请先双击项目目录下的「启动请销假自动同步.bat」'
         : `自动同步失败：${err.message}`;
       if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(msg)}</span>`;
-      showToast(msg, 3800);
+      showToast(msg, 3600);
       return false;
     } finally {
       if (btnTop) { btnTop.disabled = false; btnTop.textContent = '一键同步'; }
@@ -3227,21 +3259,37 @@
     }
   }
 
-  async function triggerAutoLeaveSync() {
+  async function triggerAutoLeaveSync(isSilent = false) {
     if (leaveConnectMode === 'gateway' && appConfig.leaveGateway && appConfig.leaveGateway.baseUrl) {
       await syncLeaveFromGateway(true);
       return;
     }
-    await bridgeAutoSyncLeaves(true);
+    const plug = await probeTampermonkeyPlugin(700);
+    if (plug.ready) {
+      await syncLeavesViaPlugin(isSilent);
+      return;
+    }
+    // 未安装油猴插件时，尝试本机连接器；若也未启动则弹出安装油猴插件引导
+    try {
+      await ensureLocalBridgeBootstrap();
+      const ok = await bridgeAutoSyncLeaves(!isSilent);
+      if (ok) {
+        setLastAutoLeaveSyncAt(Date.now());
+        updateLeaveAutoScheduleUI();
+      }
+      return;
+    } catch (e) {}
+    if (!isSilent) {
+      openLeaveConnectModal();
+      const resEl = document.getElementById('leaveGwTestResult');
+      if (resEl) {
+        resEl.innerHTML = `<span style="color:var(--warn);font-weight:700;">尚未安装油猴同步脚本。</span>安装浏览器扩展 <strong>Tampermonkey</strong> 后，点击上方 <strong>「安装 / 更新油猴脚本 ↗」</strong>，即可零黑框、每 6 小时自动同步全部记录。`;
+      }
+      showToast('请先安装油猴同步脚本（仅需一次，支持自动更新）', 3200);
+    }
   }
 
   async function clearEncryptedLeaveCredentials() {
-    if (hasAndroidNativeSync()) {
-      try { window.AndroidApp.clearSchoolSession(); } catch (e) {}
-    }
-    if (hasBrowserExtension()) {
-      try { await sendToExtension('CLEAR_SESSION', {}, 6000); } catch (e) {}
-    }
     try {
       await ensureLocalBridgeBootstrap();
       await bridgeFetch('/session/clear', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 4000 });
@@ -5175,6 +5223,8 @@
     triggerAutoLeaveSync,
     triggerManualLeaveSync,
     refreshLeaveBridgeStatus,
+    changeLeaveAutoSyncHours,
+    openSchoolLoginNoReferer,
     bridgeOpenSchoolLogin,
     bridgeAutoSyncLeaves,
     syncLeaveFromClipboard,
@@ -5226,5 +5276,8 @@
     closeModal
   });
 
-  document.addEventListener('DOMContentLoaded', boot);
+  document.addEventListener('DOMContentLoaded', () => {
+    boot();
+    initLeaveAutoSyncScheduler();
+  });
 })();
