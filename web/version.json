@@ -1,16 +1,15 @@
 {
-  "version": "0.0.2",
-  "versionCode": 2,
-  "title": "学情考核助手 (StuPhoto) v0.0.2 - 学情考核重构、手写模式、多重搜索与月历热力图",
-  "releaseDate": "2026-12-16",
+  "version": "0.0.3",
+  "versionCode": 3,
+  "title": "学情考核助手 (StuPhoto) v0.0.3 - 请销假自动同步、附件预览、多视图与极简去框设计",
+  "releaseDate": "2026-12-29",
   "changelog": [
-    "新增「请销假 · 在校状态」板块：支持南师大 EMAP 网页直接接入（一键提取书签自动回传 / 表格文本智能粘贴 / CSV 与 JSON 导入）、设备级 AES-GCM-256 加密保存登录入口与 Token（支持一键删除）、6 档彩色状态区分及搜索详情彩点联动",
-    "首页重构为「学情考核」极简单行卡片（右侧保留继续练习），移除当前库横幅，并将「开启新一轮」移至最下方，错题本取消专业拆分",
-    "搜索支持学号、手机号、姓名多关键词组合检索，点击结果直接弹窗显示学生全部信息（不再进入做题模式）",
-    "新增「手写模式」（支持双指上下滑动滚动页面 + 离线拼音提示防生僻字 + 撤销/清空），支持背题自定义显示项、随机乱序与相似模拟姓名干扰项",
-    "修复做题模式选答跳回顶部照片问题并新增「反复强化」开关；支持做完一轮统一交卷与答题卡直接交卷（含漏答提醒）",
-    "统计页升级为 jsgsMock 同款月历热力图（显示日期与当日题数）与 10 人考核预估分数；设置页改为响应式直角主从布局，支持自动检查更新、重传数据差异保护与实时自动保存"
+    "新增 Tampermonkey 油猴自动更新同步插件 (v1.0.4)：直接复用主浏览器校方登录态与扩展，自动翻页同步「请假审核(全部)」与「销假审核(全部)」，支持每 6 小时自动静默同步",
+    "新增请假附件在线预览与下载（图片直接缩略图预览），支持一键打包导出单个学生完整档案 ZIP（基本信息 + 请假/销假 3-Sheet Excel + 全部附件）",
+    "请销假新增今日日期标注与时间范围筛选，支持「在校 / 宿舍 / 记录 / 日历 / 图表」5 大视图切换",
+    "新增工作电脑私人同步主机（10 分钟心跳保活 + 6 小时后台定时同步 + Tailscale 手机一键口令配对），修复 10054 断连刷屏报错",
+    "全面去框极简化改造：移除同步弹窗并迁入「设置 → 请销假同步」，统一按钮色彩层级，消除框套框与冗余小标签，代码库整体瘦身超 30%"
   ],
-  "downloadUrl": "https://github.com/Simple53/StuPhoto/releases/download/v0.0.2/StuPhoto-v0.0.2.apk",
-  "acceleratedDownloadUrl": "https://gh-proxy.com/https://github.com/Simple53/StuPhoto/releases/download/v0.0.2/StuPhoto-v0.0.2.apk"
+  "downloadUrl": "https://github.com/Simple53/StuPhoto/releases/download/v0.0.3/StuPhoto-v0.0.3.apk",
+  "acceleratedDownloadUrl": "https://gh-proxy.com/https://github.com/Simple53/StuPhoto/releases/download/v0.0.3/StuPhoto-v0.0.3.apk"
 }

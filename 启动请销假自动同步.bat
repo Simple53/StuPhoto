@@ -1,11 +1,10 @@
 @echo off
-chcp 65001 >nul
 cd /d "%~dp0"
-echo æ­£åœ¨é€šè¿‡ uv å¯åŠ¨å­¦æƒ…è€ƒæ ¸åŠ©æ‰‹ã€Œè¯·é”€å‡è‡ªåŠ¨åŒæ­¥è¿žæŽ¥å™¨ã€...
+echo ÕýÔÚÆô¶¯ StuPhoto Ë½ÈËÍ¬²½Ö÷»ú£¨10·ÖÖÓÐÄÌø±£»î + 6Ð¡Ê±×Ô¶¯Í¬²½ + ÊÖ»ú·ÃÎÊ£©...
 where uv >nul 2>&1
 if %errorlevel%==0 (
-    uv run python tools/leave_bridge.py
+    uv run python tools/leave_bridge.py --host 0.0.0.0 --port 4176 --heartbeat-min 10 --auto-sync-hours 6
 ) else (
-    python tools/leave_bridge.py
+    python tools/leave_bridge.py --host 0.0.0.0 --port 4176 --heartbeat-min 10 --auto-sync-hours 6
 )
 pause

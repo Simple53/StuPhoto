@@ -1,21 +1,16 @@
 #!/usr/bin/env python3
 """
 学情考核助手 (StuPhoto) 本地数据预处理脚本（纯离线，零联网）
-
 功能：
 1. 读取本地 Excel (.xlsx) 或 CSV (.csv) 学生名单及学生照片文件夹；
 2. 自动匹配以「学号+姓名」命名的照片，修正 EXIF 方向并压缩为小体积 JPEG/WebP Data URL；
 3. 生成单个 stuphoto_pack.json 数据包，供网页版或手机 App 一键导入至本机 IndexedDB。
-
 使用方式（由 uv 管理依赖，不污染全局环境）：
   uv run python tools/build_student_pack.py --excel "学生名单.xlsx" --photos "学生照片文件夹" --output "stuphoto_pack.json"
-
 生成纯虚构脱敏演示数据包（用于测试界面与流程，不含任何真实信息）：
   uv run python tools/build_student_pack.py --demo --output "demo_pack.json"
 """
-
 from __future__ import annotations
-
 import argparse
 import base64
 import csv
@@ -29,20 +24,15 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 from typing import Any
-
 IMAGE_EXTS = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
-
-
 def name_to_pinyin(name: str) -> str:
     """生成带声调的姓名拼音（纯本地，供手写模式「提示拼音」使用，防生僻字）"""
     try:
         from pypinyin import Style, pinyin  # type: ignore
-
         parts = pinyin(name, style=Style.TONE, heteronym=False)
         return " ".join(p[0] for p in parts if p and p[0])
     except Exception:
         return ""
-
 # 字段表头别名映射（后两个字段为可选字段）
 FIELD_ALIASES: dict[str, list[str]] = {
     "studentId": ["学号", "学生学号", "编号", "id", "studentid", "student_id"],
@@ -55,30 +45,24 @@ FIELD_ALIASES: dict[str, list[str]] = {
     "isFinanciallyNeedy": ["是否困难生", "困难生", "是否家庭经济困难", "家庭经济困难", "资助对象", "贫困生", "isfinanciallyneedy", "needy"],
     "phone": ["手机号", "手机", "联系电话", "电话", "联系方式", "phone", "mobile", "tel"],
 }
-
 REQUIRED_FIELDS = ["studentId", "name"]
 STANDARD_FIELDS = [
     "studentId", "name", "gender", "major",
     "nativePlace", "hukou", "isKeyConcern", "isFinanciallyNeedy",
 ]
 OPTIONAL_FIELDS = ["gender", "major", "nativePlace", "hukou", "isKeyConcern", "isFinanciallyNeedy"]
-
-
 def normalize_header(raw: Any) -> str:
     if raw is None:
         return ""
     s = str(raw).strip().lower()
     s = re.sub(r"[\s_\-（）()：:]+", "", s)
     return s
-
-
 def map_headers(headers: list[Any]) -> dict[str, int]:
     """将表格第一行表头映射为标准字段名 -> 列索引"""
     norm_alias_map: dict[str, str] = {}
     for field, aliases in FIELD_ALIASES.items():
         for a in aliases:
             norm_alias_map[normalize_header(a)] = field
-
     col_map: dict[str, int] = {}
     for idx, h in enumerate(headers):
         nh = normalize_header(h)
@@ -97,8 +81,6 @@ def map_headers(headers: list[Any]) -> dict[str, int]:
                     col_map[field] = idx
                     break
     return col_map
-
-
 def normalize_bool_cn(val: Any) -> str:
     s = str(val or "").strip()
     if not s:
@@ -110,8 +92,6 @@ def normalize_bool_cn(val: Any) -> str:
         if not s.startswith(("非", "不", "无", "否")):
             return "是"
     return "否"
-
-
 def normalize_province(val: Any) -> str:
     s = str(val or "").strip()
     if not s:
@@ -129,8 +109,6 @@ def normalize_province(val: Any) -> str:
         if s.startswith(p):
             return p
     return s
-
-
 def read_table(path: Path) -> tuple[list[dict[str, Any]], list[str], list[dict[str, str]]]:
     """读取 Excel (.xlsx) 或 CSV (.csv)，返回 (学生记录列表, 检测到的字段名列表)"""
     suffix = path.suffix.lower()
@@ -147,7 +125,6 @@ def read_table(path: Path) -> tuple[list[dict[str, Any]], list[str], list[dict[s
             raise ValueError(f"无法读取 CSV 文件（编码不识别或为空）：{path}")
     elif suffix == ".xlsx":
         import openpyxl  # type: ignore
-
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
         ws = wb.active
         for r in ws.iter_rows(values_only=True):
@@ -156,10 +133,8 @@ def read_table(path: Path) -> tuple[list[dict[str, Any]], list[str], list[dict[s
         wb.close()
     else:
         raise ValueError(f"暂不支持的表格格式：{suffix}（请使用 .xlsx 或 .csv）")
-
     if len(rows) < 2:
         raise ValueError("表格中没有有效数据行（至少需要表头 + 1 行数据）。")
-
     # 寻找真正的表头行（兼容前几行有标题行的 Excel）
     header_row_idx = 0
     col_map: dict[str, int] = {}
@@ -171,13 +146,11 @@ def read_table(path: Path) -> tuple[list[dict[str, Any]], list[str], list[dict[s
             break
     if not col_map:
         col_map = map_headers(rows[0])
-
     missing_req = [f for f in REQUIRED_FIELDS if f not in col_map]
     if missing_req:
         raise ValueError(
             f"未识别到必需字段 {missing_req}。请确认表头包含「学号」和「姓名」，当前第一行：{rows[0]}"
         )
-
     present_fields = list(col_map.keys())
     # 自动保留表格中除标准列之外的任意额外自定义列（全部列均可选）
     mapped_indices = set(col_map.values())
@@ -191,7 +164,6 @@ def read_table(path: Path) -> tuple[list[dict[str, Any]], list[str], list[dict[s
         key = f"extra_{idx}"
         custom_cols.append((key, label, idx))
         present_fields.append(key)
-
     records: list[dict[str, Any]] = []
     for raw_row in rows[header_row_idx + 1 :]:
         def get_cell_by_idx(idx: int | None) -> str:
@@ -201,15 +173,12 @@ def read_table(path: Path) -> tuple[list[dict[str, Any]], list[str], list[dict[s
             if isinstance(val, float) and val.is_integer():
                 return str(int(val))
             return str(val).strip()
-
         def get_cell(field_name: str) -> str:
             return get_cell_by_idx(col_map.get(field_name))
-
         sid = get_cell("studentId")
         name = get_cell("name")
         if not sid and not name:
             continue
-
         rec: dict[str, Any] = {
             "studentId": sid,
             "name": name,
@@ -224,24 +193,17 @@ def read_table(path: Path) -> tuple[list[dict[str, Any]], list[str], list[dict[s
         }
         for key, _label, cidx in custom_cols:
             rec[key] = get_cell_by_idx(cidx)
-
         records.append(rec)
-
     custom_field_defs = [{"key": k, "label": lbl} for k, lbl, _ in custom_cols]
     return records, present_fields, custom_field_defs
-
-
 def scan_photos(photo_dir: Path) -> list[Path]:
     files: list[Path] = []
     for p in photo_dir.rglob("*"):
         if p.is_file() and p.suffix.lower() in IMAGE_EXTS:
             files.append(p)
     return sorted(files)
-
-
 def compress_image_to_data_url(img_path: Path, max_side: int = 480, quality: int = 80) -> str:
     from PIL import Image, ImageOps  # type: ignore
-
     with Image.open(img_path) as im:
         im = ImageOps.exif_transpose(im)
         if im.mode in ("RGBA", "LA", "P"):
@@ -252,17 +214,13 @@ def compress_image_to_data_url(img_path: Path, max_side: int = 480, quality: int
             im = bg
         elif im.mode != "RGB":
             im = im.convert("RGB")
-
         w, h = im.size
         if max(w, h) > max_side:
             im.thumbnail((max_side, max_side), Image.Resampling.LANCZOS)
-
         buf = io.BytesIO()
         im.save(buf, format="JPEG", quality=quality, optimize=True)
         b64 = base64.b64encode(buf.getvalue()).decode("ascii")
         return f"data:image/jpeg;base64,{b64}"
-
-
 def match_photos(
     students: list[dict[str, str]], photo_files: list[Path]
 ) -> tuple[dict[str, Path], list[Path]]:
@@ -275,16 +233,13 @@ def match_photos(
     name_counts: dict[str, int] = {}
     for s in students:
         name_counts[s["name"]] = name_counts.get(s["name"], 0) + 1
-
     stem_map: list[tuple[Path, str, str]] = []
     for p in photo_files:
         stem = p.stem.strip()
         compact = re.sub(r"[\s_\-+.()（）]+", "", stem)
         stem_map.append((p, stem, compact))
-
     matched: dict[str, Path] = {}
     used_files: set[Path] = set()
-
     # Pass 1: 学号 + 姓名同时命中
     for s in students:
         sid, name = s["studentId"], s["name"]
@@ -297,7 +252,6 @@ def match_photos(
                 matched[sid] = p
                 used_files.add(p)
                 break
-
     # Pass 2: 仅学号命中
     for s in students:
         sid = s["studentId"]
@@ -310,7 +264,6 @@ def match_photos(
                 matched[sid] = p
                 used_files.add(p)
                 break
-
     # Pass 3: 唯一姓名精确命中
     for s in students:
         sid, name = s["studentId"], s["name"]
@@ -323,11 +276,8 @@ def match_photos(
                 matched[sid] = p
                 used_files.add(p)
                 break
-
     unmatched_files = [p for p in photo_files if p not in used_files]
     return matched, unmatched_files
-
-
 def make_demo_avatar_svg(name: str, gender: str, idx: int) -> str:
     """生成纯虚构、无任何真实人脸的矢量演示头像"""
     palettes = [
@@ -362,8 +312,6 @@ def make_demo_avatar_svg(name: str, gender: str, idx: int) -> str:
     )
     b64 = base64.b64encode(svg.encode("utf-8")).decode("ascii")
     return f"data:image/svg+xml;base64,{b64}"
-
-
 def build_demo_pack(output_path: Path, include_optional: bool = True) -> None:
     """生成 24 名完全虚构的脱敏演示学生数据包"""
     majors = ["计算机科学与技术", "数据科学与大数据技术", "软件工程", "人工智能"]
@@ -395,11 +343,9 @@ def build_demo_pack(output_path: Path, include_optional: bool = True) -> None:
             "photo": make_demo_avatar_svg(name, gender, i),
         }
         students.append(rec)
-
     available_fields = ["studentId", "name", "gender", "major", "nativePlace", "hukou"]
     if include_optional:
         available_fields.extend(["isKeyConcern", "isFinanciallyNeedy"])
-
     payload = {
         "schema": "stuphoto-pack-v1",
         "packName": "演示班级（纯虚构脱敏数据）",
@@ -411,8 +357,6 @@ def build_demo_pack(output_path: Path, include_optional: bool = True) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     print(f"[完成] 已生成纯虚构演示数据包：{output_path}（共 {len(students)} 人）")
-
-
 def fix_zip_name(info: zipfile.ZipInfo) -> str:
     """修复旧版 Windows 压缩工具产生的 GBK 中文文件名乱码。"""
     name = info.filename
@@ -422,8 +366,6 @@ def fix_zip_name(info: zipfile.ZipInfo) -> str:
         return name.encode("cp437").decode("gbk")
     except (UnicodeEncodeError, UnicodeDecodeError):
         return name
-
-
 def extract_photo_zip(zip_path: Path, dest: Path) -> list[Path]:
     """安全解压照片压缩包（防 zip slip，忽略非图片），返回解压出的文件列表。"""
     dest.mkdir(parents=True, exist_ok=True)
@@ -447,8 +389,6 @@ def extract_photo_zip(zip_path: Path, dest: Path) -> list[Path]:
                 shutil.copyfileobj(src, dst)
             files.append(target)
     return files
-
-
 def read_leaves_table(path: Path) -> list[dict[str, str]]:
     """读取校方导出的请销假 Excel (.xlsx) 或 CSV (.csv)"""
     if not path.exists():
@@ -465,7 +405,6 @@ def read_leaves_table(path: Path) -> list[dict[str, str]]:
                 continue
     elif suffix == ".xlsx":
         import openpyxl  # type: ignore
-
         wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
         ws = wb.active
         for r in ws.iter_rows(values_only=True):
@@ -477,13 +416,11 @@ def read_leaves_table(path: Path) -> list[dict[str, str]]:
     if len(rows) < 2:
         return []
     headers = [normalize_header(h) for h in rows[0]]
-
     def find_col(aliases: list[str]) -> int:
         for i, h in enumerate(headers):
             if any(normalize_header(a) in h for a in aliases):
                 return i
         return -1
-
     c_num = find_col(["学号", "studentnumber", "studentid", "编号"])
     c_name = find_col(["姓名", "studentname", "名字"])
     c_start = find_col(["离校时间", "开始时间", "请假开始", "startat", "start"])
@@ -494,7 +431,6 @@ def read_leaves_table(path: Path) -> list[dict[str, str]]:
     c_type = find_col(["假别", "请假类型", "类型", "leavetype"])
     if c_num < 0:
         raise ValueError("请销假表格未识别到「学号」列")
-
     def cell(r: list[Any], idx: int) -> str:
         if idx < 0 or idx >= len(r) or r[idx] is None:
             return ""
@@ -502,7 +438,6 @@ def read_leaves_table(path: Path) -> list[dict[str, str]]:
         if isinstance(v, float) and v.is_integer():
             return str(int(v))
         return str(v).strip()
-
     out: list[dict[str, str]] = []
     for i, r in enumerate(rows[1:]):
         num = cell(r, c_num)
@@ -523,8 +458,6 @@ def read_leaves_table(path: Path) -> list[dict[str, str]]:
             "source": "xlsx",
         })
     return out
-
-
 def build_real_pack(
     excel_path: Path,
     photos_dir: Path,
@@ -556,8 +489,6 @@ def build_real_pack(
         excel_path, photos_dir, output_path, pack_name,
         max_side, quality, skip_missing_photo,
     )
-
-
 def _build_real_pack_from_dir(
     excel_path: Path,
     photos_dir: Path,
@@ -572,7 +503,6 @@ def _build_real_pack_from_dir(
         raise FileNotFoundError(f"未找到 Excel/CSV 文件：{excel_path}")
     if not photos_dir.exists() or not photos_dir.is_dir():
         raise FileNotFoundError(f"未找到照片文件夹：{photos_dir}")
-
     print(f"[1/4] 正在读取名单：{excel_path}")
     students, present_fields, custom_field_defs = read_table(excel_path)
     print(f"      共读取 {len(students)} 条记录，识别字段：{', '.join(present_fields)}")
@@ -581,17 +511,14 @@ def _build_real_pack_from_dir(
     for opt in OPTIONAL_FIELDS:
         if opt not in present_fields:
             print(f"      [提示] 可选字段 {opt} 未在表格中出现，已自动跳过。")
-
     if source_label is not None:
         print(f"[2/4] 正在解压并扫描照片压缩包：{source_label}")
     else:
         print(f"[2/4] 正在扫描照片目录：{photos_dir}")
     photo_files = scan_photos(photos_dir)
     print(f"      共发现 {len(photo_files)} 张图片")
-
     print("[3/4] 正在匹配并压缩学生照片...")
     matched_map, unmatched_photos = match_photos(students, photo_files)
-
     packed_students: list[dict[str, Any]] = []
     missing_photos: list[dict[str, str]] = []
     for s in students:
@@ -608,7 +535,6 @@ def _build_real_pack_from_dir(
             item = dict(s)
             item["photo"] = compress_image_to_data_url(p, max_side=max_side, quality=quality)
             packed_students.append(item)
-
     payload = {
         "schema": "stuphoto-pack-v1",
         "packName": pack_name or excel_path.stem,
@@ -619,11 +545,9 @@ def _build_real_pack_from_dir(
         "students": packed_students,
         **({"leaves": leaves} if leaves else {}),
     }
-
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     size_mb = output_path.stat().st_size / (1024 * 1024)
-
     print(f"[4/4] 打包完成：{output_path}（{size_mb:.2f} MB）")
     print("=" * 52)
     print(f"  名单总数：{len(students)}")
@@ -639,8 +563,6 @@ def _build_real_pack_from_dir(
         sample = ", ".join(p.name for p in unmatched_photos[:10])
         more = f" 等共 {len(unmatched_photos)} 张" if len(unmatched_photos) > 10 else ""
         print(f"  [未匹配照片示例] {sample}{more}")
-
-
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="学情考核助手 (StuPhoto) 本地数据打包脚本（纯离线）"
@@ -655,24 +577,19 @@ def main() -> int:
     parser.add_argument("--skip-missing-photo", action="store_true", help="跳过未匹配到照片的学生记录")
     parser.add_argument("--demo", action="store_true", help="生成纯虚构脱敏演示数据包（用于测试）")
     parser.add_argument("--demo-no-optional", action="store_true", help="演示模式中省略后两个可选字段（用于测试可选字段兼容）")
-
     args = parser.parse_args()
     out_path = Path(args.output).resolve()
-
     if args.demo:
         build_demo_pack(out_path, include_optional=not args.demo_no_optional)
         return 0
-
     if args.leaves and not args.excel:
         leaves = read_leaves_table(Path(args.leaves).resolve())
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps({"schema": "stuphoto-leaves-v1", "generatedAt": datetime.now().isoformat(timespec="seconds"), "records": leaves}, ensure_ascii=False), encoding="utf-8")
         print(f"[完成] 已转换请销假记录：{out_path}（共 {len(leaves)} 条）")
         return 0
-
     if not args.excel or not args.photos:
         parser.error("请提供 --excel 与 --photos 参数，或使用 --leaves 单独转换请销假表，或使用 --demo 生成演示数据包。")
-
     extra_leaves = read_leaves_table(Path(args.leaves).resolve()) if args.leaves else []
     build_real_pack(
         excel_path=Path(args.excel).resolve(),
@@ -685,8 +602,6 @@ def main() -> int:
         leaves=extra_leaves,
     )
     return 0
-
-
 if __name__ == "__main__":
     try:
         sys.exit(main())

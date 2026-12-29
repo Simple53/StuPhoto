@@ -1,29 +1,29 @@
 // ==UserScript==
 // @name         学情考核助手 (StuPhoto) - 请销假自动同步插件
 // @namespace    https://github.com/Simple53/StuPhoto
-// @version      1.0.0
-// @description  绕过浏览器跨域限制，直接复用当前浏览器校方登录态，配合学情考核助手实现每 6 小时自动静默拉取全量请销假记录（无需黑框、无需复制表格）。
+// @version      1.0.4
+// @description  绕过浏览器跨域限制，直接复用当前主浏览器校方登录态与扩展，自动翻页拉取请假审核与销假审核全部记录并同步至工作电脑主机（支持 GitHub 自动更新）。
 // @author       Simple53
 // @match        https://simple53.github.io/StuPhoto/*
 // @match        https://simple53.github.io/StuPhoto
 // @match        http://127.0.0.1:*/*
 // @match        http://localhost:*/*
+// @match        https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/*
 // @connect      ehallapp.nnu.edu.cn
+// @connect      127.0.0.1
+// @connect      localhost
 // @grant        GM_xmlhttpRequest
 // @grant        GM_info
 // @run-at       document-start
 // @updateURL    https://simple53.github.io/StuPhoto/stuphoto-leave-sync.user.js
 // @downloadURL  https://simple53.github.io/StuPhoto/stuphoto-leave-sync.user.js
 // ==/UserScript==
-
 (function () {
   'use strict';
-
   const PLUGIN_VERSION = (typeof GM_info !== 'undefined' && GM_info?.script?.version) ? GM_info.script.version : '1.0.0';
   const EMAP_ORIGIN = 'https://ehallapp.nnu.edu.cn';
   const EMAP_APP_NAME = 'lwNjnuStuLeaveManagement';
   const EMAP_REFERER = `${EMAP_ORIGIN}/qljfw/sys/${EMAP_APP_NAME}/index.do`;
-
   function normalizeStatus(rawLabel, route = '', flowStatus = '', leaveStatusDisplay = '') {
     const s = String(rawLabel || '').trim();
     const isReturnRoute = route === '#/reviewxj';
@@ -39,7 +39,6 @@
     if (String(leaveStatusDisplay).trim() === '是') return '已销假';
     return s || '校方状态未知';
   }
-
   function normalizeRow(row, route = '') {
     const rawLabel = String(
       row.FLOWSTATUSNAME || row.FLOWSTATUS_DISPLAY || row.TASKSTATUSNAME || ''
@@ -68,15 +67,22 @@
       studentNumber: studentNum,
       studentName: String(row.USER_NAME || '').trim(),
       status,
+      flowLabel: rawLabel,
       leaveType: String(row.LEAVE_TYPE_DISPLAY || row.LEAVE_TYPE || '事假').trim() || '事假',
       startAt: String(row.LEAVE_TIME || '').trim(),
       endAt: String(row.RETURN_TIME || '').trim(),
+      leaveLen: String(row.LEAVE_LEN || '').trim(),
+      createdAt: String(row.CREATED_AT || '').trim(),
+      dormitory: String(row.DORMITORY || '').trim(),
+      phone: String(row.PHONE_NUMBER || '').trim(),
+      proveAttr: String(row.PROVE_ATTR || '').trim(),
+      opAttr: String(row.OP_ATTR || '').trim(),
+      recordKind: route === '#/reviewxj' ? 'return' : 'leave',
       destination: dest,
       summary: String(row.REASON || '').trim(),
       source: 'emap-userscript'
     };
   }
-
   function postEmapForm(path, params) {
     return new Promise((resolve, reject) => {
       const body = new URLSearchParams(params).toString();
@@ -112,16 +118,11 @@
             reject(err);
           }
         },
-        ontimeout() {
-          reject(new Error('请求校方系统超时，请检查校园网或 VPN 连接'));
-        },
-        onerror() {
-          reject(new Error('无法连接校方系统，请确认网络可达 ehallapp.nnu.edu.cn'));
-        }
+        ontimeout() { reject(new Error('请求校方系统超时，请检查校园网或 VPN 连接')); },
+        onerror() { reject(new Error('无法连接校方系统，请确认网络可达 ehallapp.nnu.edu.cn')); }
       });
     });
   }
-
   async function fetchPaginated(path, baseParams, dataKey, maxPages = 5, pageSize = 100) {
     const allRows = [];
     for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
@@ -140,7 +141,6 @@
     }
     return allRows;
   }
-
   async function runPool(tasks, concurrency = 4) {
     const results = new Array(tasks.length);
     let cursor = 0;
@@ -153,7 +153,6 @@
     await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()));
     return results;
   }
-
   async function syncAllLeaves(studentIds = [], days = 90) {
     const t0 = Date.now();
     const cleanIds = Array.isArray(studentIds)
@@ -161,8 +160,6 @@
       : [];
     const safeDays = Math.max(7, Math.min(Number(days) || 90, 365));
     const since = new Date(Date.now() - safeDays * 86400000).toISOString().slice(0, 10);
-
-    // 先快速探测登录态
     const probe = await postEmapForm('/qljfw/sys/emapflow/*default/index/queryUserTasks.do', {
       taskType: 'NOTEND',
       appName: EMAP_APP_NAME,
@@ -178,124 +175,37 @@
       err.code = 'LOGIN_REQUIRED';
       throw err;
     }
-
     const tasks = [
       () => fetchPaginated(
         '/qljfw/sys/emapflow/*default/index/queryUserTasks.do',
-        {
-          taskType: 'NOTEND',
-          appName: EMAP_APP_NAME,
-          module: 'modules',
-          page: 'review',
-          action: 'getReviewData',
-          '*order': '-CREATED_AT'
-        },
+        { taskType: 'ALL_TASK', appName: EMAP_APP_NAME, module: 'modules', page: 'review', action: 'getReviewData', '*order': '-CREATED_AT' },
         'queryUserTasks',
-        5
+        25
       ),
       () => fetchPaginated(
         '/qljfw/sys/emapflow/*default/index/queryUserTasks.do',
-        {
-          taskType: 'NOTEND',
-          nodeId: 'usertask1,usertask2,usertask3,usertask4',
-          appName: EMAP_APP_NAME,
-          module: 'modules',
-          page: 'reviewxj',
-          action: 'getCancelReviewData',
-          '*order': '-CREATED_AT'
-        },
+        { taskType: 'ALL_TASK', nodeId: 'usertask1,usertask2,usertask3,usertask4', appName: EMAP_APP_NAME, module: 'modules', page: 'reviewxj', action: 'getCancelReviewData', '*order': '-CREATED_AT' },
         'queryUserTasks',
-        5
+        25
       )
     ];
-
-    if (cleanIds.length > 0) {
-      const batchSize = 50;
-      for (let i = 0; i < cleanIds.length; i += batchSize) {
-        const batch = cleanIds.slice(i, i + batchSize);
-        const qs = JSON.stringify([
-          {
-            name: 'USER_ID',
-            caption: '学号',
-            linkOpt: 'AND',
-            builderList: 'cbl_m_List',
-            builder: 'm_value_equal',
-            value: batch.join(',')
-          },
-          {
-            name: 'RETURN_TIME',
-            caption: '返校时间',
-            linkOpt: 'AND',
-            builderList: 'cbl_Other',
-            builder: 'moreEqual',
-            value: since
-          }
-        ]);
-        tasks.push(() => fetchPaginated(
-          '/qljfw/sys/emapflow/*default/index/queryObserveUserTasks.do',
-          {
-            taskType: 'ALL_TASK',
-            nodeId: '',
-            appName: EMAP_APP_NAME,
-            page: 'query',
-            action: 'getQueryData',
-            '*order': '-CREATED_AT',
-            querySetting: qs
-          },
-          'queryObserveUserTasks',
-          3
-        ));
-      }
-    } else {
-      const qs = JSON.stringify([
-        {
-          name: 'RETURN_TIME',
-          caption: '返校时间',
-          linkOpt: 'AND',
-          builderList: 'cbl_Other',
-          builder: 'moreEqual',
-          value: since
-        }
-      ]);
-      tasks.push(() => fetchPaginated(
-        '/qljfw/sys/emapflow/*default/index/queryObserveUserTasks.do',
-        {
-          taskType: 'ALL_TASK',
-          nodeId: '',
-          appName: EMAP_APP_NAME,
-          page: 'query',
-          action: 'getQueryData',
-          '*order': '-CREATED_AT',
-          querySetting: qs
-        },
-        'queryObserveUserTasks',
-        3
-      ));
-    }
-
-    const [reviewRows, returnRows, ...queryBatches] = await runPool(tasks, 4);
-    const queryRows = queryBatches.flat();
-
+    const [reviewRows, returnRows] = await runPool(tasks, 2);
     const merged = new Map();
-    const layers = [
-      [queryRows, '#/query'],
-      [reviewRows, '#/review'],
-      [returnRows, '#/reviewxj']
-    ];
+    const layers = [[reviewRows, '#/review'], [returnRows, '#/reviewxj']];
     for (const [rows, route] of layers) {
       for (const r of rows) {
         const norm = normalizeRow(r, route);
-        if (norm) merged.set(norm.id, norm);
+        if (!norm) continue;
+        const key = `${norm.id}_${norm.recordKind}`;
+        merged.set(key, { ...norm, id: key, rawWid: norm.id });
       }
     }
-
     const records = Array.from(merged.values()).sort((a, b) =>
       String(b.startAt || '').localeCompare(String(a.startAt || ''))
     );
     const elapsedSec = Math.round(((Date.now() - t0) / 1000) * 100) / 100;
     const now = new Date();
     const syncedAt = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
-
     return {
       records,
       meta: {
@@ -311,55 +221,175 @@
       }
     };
   }
-
-  function announceReady() {
-    window.postMessage(
-      { type: 'STUPHOTO_PLUGIN_READY', version: PLUGIN_VERSION },
-      '*'
-    );
+  function gmJsonRequest(method, url, headers = {}, body = undefined, timeout = 8000) {
+    return new Promise((resolve, reject) => {
+      GM_xmlhttpRequest({
+        method, url, headers, data: body, timeout,
+        onload(resp) {
+          try { resolve({ ok: resp.status >= 200 && resp.status < 300, status: resp.status, data: JSON.parse(resp.responseText || '{}') }); }
+          catch (e) { resolve({ ok: false, status: resp.status, data: {} }); }
+        },
+        onerror: () => reject(new Error('network error')),
+        ontimeout: () => reject(new Error('timeout'))
+      });
+    });
   }
-
+  async function pushResultToLocalHost(result, cookieStr = '') {
+    try {
+      const boot = await gmJsonRequest('GET', 'http://127.0.0.1:4176/bootstrap', {}, undefined, 2500);
+      if (!boot.ok || !boot.data || !boot.data.token) return false;
+      const res = await gmJsonRequest(
+        'POST',
+        'http://127.0.0.1:4176/api/leaves/push-cache',
+        { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + boot.data.token },
+        JSON.stringify({ records: result.records, meta: result.meta, cookie: cookieStr }),
+        10000
+      );
+      return Boolean(res.ok);
+    } catch (e) { return false; }
+  }
+  function showCornerNotice(text) {
+    try {
+      const id = 'stuphoto-sync-pill';
+      let el = document.getElementById(id);
+      if (!el) {
+        el = document.createElement('div');
+        el.id = id;
+        el.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:99999;padding:8px 14px;border-radius:8px;background:#1e293b;color:#ffffff;font-size:12.5px;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 4px 12px rgba(0,0,0,0.18);transition:opacity 300ms ease;';
+        document.body.appendChild(el);
+      }
+      el.textContent = text;
+      el.style.opacity = '1';
+      setTimeout(() => { if (el) el.style.opacity = '0'; }, 3600);
+    } catch (e) {}
+  }
+  async function listAttachmentsViaGm(tokens = []) {
+    const out = [];
+    const seen = new Set();
+    for (const rawTk of tokens) {
+      const tk = String(rawTk || '').trim();
+      if (!tk) continue;
+      try {
+        const res = await postEmapForm('/qljfw/sys/emapcomponent/file/getUploadedAttachment.do', { fileToken: tk });
+        let arr = res?.items || res?.datas || res?.data || [];
+        if (arr && !Array.isArray(arr)) arr = arr.rows || arr.items || [];
+        for (const it of (Array.isArray(arr) ? arr : [])) {
+          let fid = String(it.fileId || it.wid || it.id || '').trim();
+          if (!fid) {
+            const m = String(it.fileUrl || it.url || '').match(/getAttachmentFile\/([^/.?]+)\.do/);
+            if (m) fid = m[1];
+          }
+          if (!fid || seen.has(fid)) continue;
+          seen.add(fid);
+          const name = String(it.name || it.fileName || `${fid}.jpg`).trim();
+          out.push({ fileId: fid, name, token: tk, isImage: /\.(png|jpe?g|gif|webp|bmp)$/i.test(name) });
+        }
+      } catch (e) {
+        if (e && e.code === 'LOGIN_REQUIRED') throw e;
+      }
+    }
+    return out;
+  }
+  function fetchAttachmentDataUrlViaGm(fileId) {
+    return new Promise((resolve, reject) => {
+      const fid = String(fileId || '').replace(/[^A-Za-z0-9_\-]/g, '');
+      if (!fid) return reject(new Error('附件 ID 无效'));
+      GM_xmlhttpRequest({
+        method: 'GET',
+        url: `${EMAP_ORIGIN}/qljfw/sys/emapcomponent/file/getAttachmentFile/${fid}.do?callerApp=${EMAP_APP_NAME}`,
+        responseType: 'blob',
+        timeout: 25000,
+        headers: { 'Referer': EMAP_REFERER },
+        onload(resp) {
+          if (resp.status >= 400 || String(resp.finalUrl || '').includes('authserver')) {
+            const err = new Error('校方登录态已过期');
+            err.code = 'LOGIN_REQUIRED';
+            return reject(err);
+          }
+          const blob = resp.response;
+          if (!blob) return reject(new Error('附件内容为空'));
+          const reader = new FileReader();
+          reader.onloadend = () => resolve({ dataUrl: String(reader.result || ''), mime: blob.type || 'application/octet-stream' });
+          reader.onerror = () => reject(new Error('读取附件失败'));
+          reader.readAsDataURL(blob);
+        },
+        onerror: () => reject(new Error('附件下载失败')),
+        ontimeout: () => reject(new Error('附件下载超时'))
+      });
+    });
+  }
+  if (location.hostname === 'ehallapp.nnu.edu.cn') {
+    const mountEmapSyncPill = () => {
+      if (document.getElementById('stuphoto-sync-pill')) return;
+      const btn = document.createElement('button');
+      btn.id = 'stuphoto-sync-pill';
+      btn.type = 'button';
+      btn.textContent = 'StuPhoto 同步中...';
+      btn.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:99999;padding:7px 13px;border:none;border-radius:8px;background:#1e293b;color:#ffffff;font-size:12px;font-weight:600;cursor:pointer;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.16);';
+      const runSync = async () => {
+        btn.textContent = 'StuPhoto 同步中...';
+        try {
+          const result = await syncAllLeaves([], 90);
+          const pushed = await pushResultToLocalHost(result, document.cookie || '');
+          btn.textContent = pushed
+            ? `StuPhoto 已同步 ${result.records.length} 条`
+            : `已读取 ${result.records.length} 条（本地主机未开）`;
+          return true;
+        } catch (e) {
+          btn.textContent = 'StuPhoto 点击重试同步';
+          return false;
+        }
+      };
+      btn.onclick = () => runSync();
+      document.body.appendChild(btn);
+      setTimeout(async () => {
+        const ok = await runSync();
+        if (!ok) setTimeout(() => runSync(), 5000);
+      }, 1800);
+    };
+    if (document.readyState === 'complete') mountEmapSyncPill();
+    else window.addEventListener('load', mountEmapSyncPill);
+    return;
+  }
+  function announceReady() {
+    window.postMessage({ type: 'STUPHOTO_PLUGIN_READY', version: PLUGIN_VERSION }, '*');
+  }
   window.addEventListener('message', async (ev) => {
     if (ev.source !== window) return;
     const data = ev.data;
     if (!data || typeof data !== 'object') return;
-
-    if (data.type === 'STUPHOTO_PLUGIN_PING') {
-      announceReady();
-      return;
-    }
-
+    if (data.type === 'STUPHOTO_PLUGIN_PING') { announceReady(); return; }
     if (data.type === 'STUPHOTO_SYNC_REQUEST') {
       const requestId = data.requestId;
       try {
         const result = await syncAllLeaves(data.studentIds || [], data.days || 90);
-        window.postMessage(
-          {
-            type: 'STUPHOTO_SYNC_RESPONSE',
-            requestId,
-            ok: true,
-            records: result.records,
-            meta: result.meta
-          },
-          '*'
-        );
+        pushResultToLocalHost(result, '').catch(() => {});
+        window.postMessage({ type: 'STUPHOTO_SYNC_RESPONSE', requestId, ok: true, records: result.records, meta: result.meta }, '*');
       } catch (err) {
-        window.postMessage(
-          {
-            type: 'STUPHOTO_SYNC_RESPONSE',
-            requestId,
-            ok: false,
-            code: err.code || 'SYNC_ERROR',
-            error: err.message || '同步失败'
-          },
-          '*'
-        );
+        window.postMessage({ type: 'STUPHOTO_SYNC_RESPONSE', requestId, ok: false, code: err.code || 'SYNC_ERROR', error: err.message || '同步失败' }, '*');
+      }
+      return;
+    }
+    if (data.type === 'STUPHOTO_ATT_LIST_REQUEST') {
+      const requestId = data.requestId;
+      try {
+        const items = await listAttachmentsViaGm(data.tokens || []);
+        window.postMessage({ type: 'STUPHOTO_SYNC_RESPONSE', requestId, ok: true, items }, '*');
+      } catch (err) {
+        window.postMessage({ type: 'STUPHOTO_SYNC_RESPONSE', requestId, ok: false, code: err.code || 'ATT_ERROR', error: err.message || '附件列表获取失败' }, '*');
+      }
+      return;
+    }
+    if (data.type === 'STUPHOTO_ATT_FILE_REQUEST') {
+      const requestId = data.requestId;
+      try {
+        const file = await fetchAttachmentDataUrlViaGm(data.fileId);
+        window.postMessage({ type: 'STUPHOTO_SYNC_RESPONSE', requestId, ok: true, ...file }, '*');
+      } catch (err) {
+        window.postMessage({ type: 'STUPHOTO_SYNC_RESPONSE', requestId, ok: false, code: err.code || 'ATT_ERROR', error: err.message || '附件加载失败' }, '*');
       }
     }
   });
-
   announceReady();
-  if (document.readyState === 'loading') {
-    document.addEventListener('DOMContentLoaded', announceReady);
-  }
+  if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', announceReady); }
 })();
