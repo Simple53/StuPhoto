@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.3';
-  const BUILD_REVISION = '0.0.3-r1';
+  const BUILD_REVISION = '0.0.3-r2';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2727,11 +2727,13 @@
         const cacheInfo = d.cachedCount ? ` · 缓存 ${d.cachedCount} 条` : '';
         if (el) {
           if (d.loggedIn) {
-            el.innerHTML = `<span style="color:var(--correct);font-weight:800;">● 同步主机在线 · 已登录</span>（${hbInfo}${cacheInfo}）`;
+            el.innerHTML = `<span style="color:var(--correct);font-weight:600;">● 同步主机在线 · 已登录</span>（${hbInfo}${cacheInfo}）`;
+          } else if (d.cachedCount > 0 && d.lastSyncedAt) {
+            el.innerHTML = `<span style="color:var(--correct);font-weight:600;">● 同步主机在线 · 已缓存 ${d.cachedCount} 条</span>（最近同步 ${escapeHtml(d.lastSyncedAt.slice(5, 16))}）`;
           } else if (d.sessionExpired) {
-            el.innerHTML = `<span style="color:var(--wrong);font-weight:800;">● 校方会话已过期</span>（请在工作电脑点「打开登录」续期${cacheInfo}）`;
+            el.innerHTML = `<span style="color:var(--warn);font-weight:600;">● 主机直连会话已过期</span>（可在主浏览器打开校方页自动推送）`;
           } else {
-            el.innerHTML = `<span style="color:var(--warn);font-weight:800;">● 同步主机在线 · 待登录校方</span>（${hbInfo}）`;
+            el.innerHTML = `<span style="color:var(--warn);font-weight:600;">● 同步主机在线 · 待同步数据</span>（${hbInfo}）`;
           }
         }
         const schedEl = document.getElementById('leaveAutoScheduleText');

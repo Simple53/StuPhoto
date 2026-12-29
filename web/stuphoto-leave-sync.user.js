@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学情考核助手 (StuPhoto) - 请销假自动同步插件
 // @namespace    https://github.com/Simple53/StuPhoto
-// @version      1.0.4
+// @version      1.0.5
 // @description  绕过浏览器跨域限制，直接复用当前主浏览器校方登录态与扩展，自动翻页拉取请假审核与销假审核全部记录并同步至工作电脑主机（支持 GitHub 自动更新）。
 // @author       Simple53
 // @match        https://simple53.github.io/StuPhoto/*
@@ -13,6 +13,7 @@
 // @connect      127.0.0.1
 // @connect      localhost
 // @grant        GM_xmlhttpRequest
+// @grant        GM_cookie
 // @grant        GM_info
 // @run-at       document-start
 // @updateURL    https://simple53.github.io/StuPhoto/stuphoto-leave-sync.user.js
@@ -84,8 +85,35 @@
     };
   }
   function postEmapForm(path, params) {
+    const body = new URLSearchParams(params).toString();
+    // 若当前就在校方同源页面内，直接走浏览器原生 fetch（100% 自动携带 HttpOnly Cookie，不受插件跨域拦截）
+    if (location.origin === EMAP_ORIGIN) {
+      return fetch(EMAP_ORIGIN + path, {
+        method: 'POST',
+        credentials: 'include',
+        headers: {
+          'Content-Type': 'application/x-www-form-urlencoded; charset=UTF-8',
+          'X-Requested-With': 'XMLHttpRequest',
+          'Accept': 'application/json, text/javascript, */*; q=0.01'
+        },
+        body
+      }).then(async (resp) => {
+        const finalUrl = String(resp.url || '');
+        if (resp.status === 401 || resp.status === 403 || finalUrl.includes('authserver')) {
+          const err = new Error('校方登录态已过期，请刷新页面重新登录');
+          err.code = 'LOGIN_REQUIRED';
+          throw err;
+        }
+        if (resp.status >= 400) throw new Error(`校方接口返回 HTTP ${resp.status}`);
+        const text = await resp.text();
+        try { return JSON.parse(text); } catch (e) {
+          const err = new Error('校方返回非 JSON（登录已失效或页面尚未就绪）');
+          err.code = 'LOGIN_REQUIRED';
+          throw err;
+        }
+      });
+    }
     return new Promise((resolve, reject) => {
-      const body = new URLSearchParams(params).toString();
       GM_xmlhttpRequest({
         method: 'POST',
         url: EMAP_ORIGIN + path,
@@ -234,19 +262,40 @@
       });
     });
   }
+  function readAllEmapCookies() {
+    return new Promise((resolve) => {
+      if (typeof GM_cookie !== 'undefined' && typeof GM_cookie.list === 'function') {
+        try {
+          GM_cookie.list({ url: EMAP_ORIGIN + '/qljfw/' }, (cookies, err) => {
+            if (!err && Array.isArray(cookies) && cookies.length) {
+              return resolve(cookies.map(c => `${c.name}=${c.value}`).join('; '));
+            }
+            resolve(document.cookie || '');
+          });
+          return;
+        } catch (e) {}
+      }
+      resolve(document.cookie || '');
+    });
+  }
   async function pushResultToLocalHost(result, cookieStr = '') {
     try {
       const boot = await gmJsonRequest('GET', 'http://127.0.0.1:4176/bootstrap', {}, undefined, 2500);
-      if (!boot.ok || !boot.data || !boot.data.token) return false;
+      if (!boot.ok || !boot.data || !boot.data.token) {
+        return { ok: false, reason: '本机同步主机未启动 (127.0.0.1:4176)' };
+      }
       const res = await gmJsonRequest(
         'POST',
         'http://127.0.0.1:4176/api/leaves/push-cache',
         { 'Content-Type': 'application/json', 'Authorization': 'Bearer ' + boot.data.token },
         JSON.stringify({ records: result.records, meta: result.meta, cookie: cookieStr }),
-        10000
+        12000
       );
-      return Boolean(res.ok);
-    } catch (e) { return false; }
+      if (!res.ok) return { ok: false, reason: res.data?.error || `主机返回 HTTP ${res.status}` };
+      return { ok: true, hostLoggedIn: Boolean(res.data?.loggedIn) };
+    } catch (e) {
+      return { ok: false, reason: '未检测到本机同步主机 (127.0.0.1:4176)' };
+    }
   }
   function showCornerNotice(text) {
     try {
@@ -321,31 +370,43 @@
   if (location.hostname === 'ehallapp.nnu.edu.cn') {
     const mountEmapSyncPill = () => {
       if (document.getElementById('stuphoto-sync-pill')) return;
-      const btn = document.createElement('button');
-      btn.id = 'stuphoto-sync-pill';
-      btn.type = 'button';
-      btn.textContent = 'StuPhoto 同步中...';
-      btn.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:99999;padding:7px 13px;border:none;border-radius:8px;background:#1e293b;color:#ffffff;font-size:12px;font-weight:600;cursor:pointer;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 2px 8px rgba(0,0,0,0.16);';
+      const wrap = document.createElement('div');
+      wrap.id = 'stuphoto-sync-pill';
+      wrap.style.cssText = 'position:fixed;right:16px;bottom:16px;z-index:99999;max-width:340px;padding:9px 13px;border-radius:8px;background:#0f172a;color:#ffffff;font-size:12px;line-height:1.45;cursor:pointer;font-family:system-ui,-apple-system,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,0.22);';
+      wrap.textContent = `StuPhoto v${PLUGIN_VERSION} 准备同步...`;
+      let running = false;
       const runSync = async () => {
-        btn.textContent = 'StuPhoto 同步中...';
+        if (running) return false;
+        running = true;
+        wrap.style.background = '#1e293b';
+        wrap.textContent = 'StuPhoto：正在翻页拉取请假与销假记录...';
         try {
           const result = await syncAllLeaves([], 90);
-          const pushed = await pushResultToLocalHost(result, document.cookie || '');
-          btn.textContent = pushed
-            ? `StuPhoto 已同步 ${result.records.length} 条`
-            : `已读取 ${result.records.length} 条（本地主机未开）`;
+          wrap.textContent = `已拉取 ${result.records.length} 条（请假 ${result.meta.reviewCount} / 销假 ${result.meta.returnCount}），正在推送本机主机...`;
+          const ck = await readAllEmapCookies();
+          const pushRes = await pushResultToLocalHost(result, ck);
+          if (pushRes.ok) {
+            wrap.style.background = '#065f46';
+            wrap.textContent = `✓ 已同步 ${result.records.length} 条（请假 ${result.meta.reviewCount} · 销假 ${result.meta.returnCount}）${pushRes.hostLoggedIn ? ' · 主机会话已续期' : ' · 主机缓存已更新'}（点击重推）`;
+          } else {
+            wrap.style.background = '#1e40af';
+            wrap.textContent = `✓ 已读取 ${result.records.length} 条（${pushRes.reason}，回 GitHub 网页可直接同步）`;
+          }
           return true;
         } catch (e) {
-          btn.textContent = 'StuPhoto 点击重试同步';
+          wrap.style.background = '#991b1b';
+          wrap.textContent = `同步失败：${e?.message || '未知错误'}（点击重试）`;
           return false;
+        } finally {
+          running = false;
         }
       };
-      btn.onclick = () => runSync();
-      document.body.appendChild(btn);
+      wrap.onclick = () => runSync();
+      document.body.appendChild(wrap);
       setTimeout(async () => {
         const ok = await runSync();
         if (!ok) setTimeout(() => runSync(), 5000);
-      }, 1800);
+      }, 1500);
     };
     if (document.readyState === 'complete') mountEmapSyncPill();
     else window.addEventListener('load', mountEmapSyncPill);
