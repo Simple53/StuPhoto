@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r4';
+  const BUILD_REVISION = '0.0.4-r5';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2506,6 +2506,30 @@
   let gistConfig = { gistId: '', token: '', passphrase: '', autoPush: true };
   let gistAttCache = { gistId: '', updatedAt: '', byToken: null };
   let gistAttFileMeta = null;
+  async function fetchWithRetry(url, options = {}, timeoutMs = 20000, retries = 2) {
+    let lastErr = null;
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+      const timer = ctrl ? setTimeout(() => ctrl.abort(), timeoutMs) : null;
+      try {
+        const resp = await fetch(url, { ...options, signal: ctrl ? ctrl.signal : undefined });
+        if (timer) clearTimeout(timer);
+        return resp;
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        lastErr = err;
+        if (attempt < retries) {
+          await new Promise(r => setTimeout(r, 700 * (attempt + 1)));
+          continue;
+        }
+      }
+    }
+    let host = url;
+    try { host = new URL(url).host; } catch (e) {}
+    const isAbort = lastErr && lastErr.name === 'AbortError';
+    const reason = isAbort ? '连接超时' : '网络请求失败（Failed to fetch）';
+    throw new Error(`${reason}：无法访问 ${host}，请检查手机网络/切换 5G 或 Wi-Fi 后重试`);
+  }
   async function loadGistAttachmentsForTokens(tokens) {
     const cleanTokens = (tokens || []).map(t => String(t || '').trim()).filter(Boolean);
     if (!cleanTokens.length) return [];
@@ -2517,9 +2541,9 @@
       if (!gistAttCache.byToken || gistAttCache.gistId !== gid) {
         let target = gistAttFileMeta;
         if (!target) {
-          const headers = { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+          const headers = { 'Accept': 'application/vnd.github+json' };
           if (tok) headers['Authorization'] = `Bearer ${tok}`;
-          const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers, cache: 'no-store' });
+          const resp = await fetchWithRetry(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers, cache: 'no-store' }, 20000, 1);
           if (!resp.ok) return [];
           const data = await resp.json();
           target = data?.files?.['stuphoto_attachments.enc.json'] || null;
@@ -2528,7 +2552,7 @@
         if (!target) return [];
         let rawContent = target.content || '';
         if ((target.truncated || !rawContent) && target.raw_url) {
-          const rawResp = await fetch(target.raw_url, { cache: 'no-store' });
+          const rawResp = await fetchWithRetry(target.raw_url, { cache: 'no-store' }, 20000, 1);
           if (!rawResp.ok) return [];
           rawContent = await rawResp.text();
         }
@@ -2537,7 +2561,7 @@
           env = JSON.parse(rawContent);
         } catch (e) {
           if (!target.raw_url) return [];
-          const rawResp = await fetch(target.raw_url, { cache: 'no-store' });
+          const rawResp = await fetchWithRetry(target.raw_url, { cache: 'no-store' }, 20000, 1);
           if (!rawResp.ok) return [];
           env = JSON.parse(await rawResp.text());
         }
@@ -2686,20 +2710,20 @@
     }
     if (resEl && !isSilent) resEl.innerHTML = `<span style="color:var(--primary);">正在从私有 GitHub Gist 拉取并解密...</span>`;
     try {
-      const headers = { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+      const headers = { 'Accept': 'application/vnd.github+json' };
       if (tok) headers['Authorization'] = `Bearer ${tok}`;
-      const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers, cache: 'no-store' });
+      const resp = await fetchWithRetry(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers, cache: 'no-store' }, 20000, 2);
       if (!resp.ok) throw new Error(`GitHub API HTTP ${resp.status}（私有 Gist 需填写含 gist 权限的 Token）`);
       const data = await resp.json();
       const files = data?.files || {};
       const target = files['stuphoto_leaves.enc.json'] || Object.values(files).find(f => f && (f.content || f.raw_url));
       gistAttFileMeta = files['stuphoto_attachments.enc.json'] || null;
       gistAttCache = { gistId: '', updatedAt: '', byToken: null };
-      if (!target) throw new Error('Gist 中尚未推送加密数据（请先在工作电脑点「主机手动推送 Gist」）');
+      if (!target) throw new Error('Gist 中尚未推送加密数据（请先在工作电脑点「拉取并推送 Gist」）');
       let rawContent = target.content || '';
       // GitHub Gist API 超过 ~1MB 会截断 file.content（truncated: true），此时自动拉取完整 raw_url
       if ((target.truncated || !rawContent) && target.raw_url) {
-        const rawResp = await fetch(target.raw_url, { cache: 'no-store' });
+        const rawResp = await fetchWithRetry(target.raw_url, { cache: 'no-store' }, 20000, 2);
         if (!rawResp.ok) throw new Error(`拉取完整 Gist 文件失败 (HTTP ${rawResp.status})`);
         rawContent = await rawResp.text();
       }
@@ -2708,7 +2732,7 @@
         env = JSON.parse(rawContent);
       } catch (e) {
         if (target.raw_url) {
-          const rawResp = await fetch(target.raw_url, { cache: 'no-store' });
+          const rawResp = await fetchWithRetry(target.raw_url, { cache: 'no-store' }, 20000, 2);
           if (!rawResp.ok) throw new Error(`拉取完整 Gist 文件失败 (HTTP ${rawResp.status})`);
           env = JSON.parse(await rawResp.text());
         } else {

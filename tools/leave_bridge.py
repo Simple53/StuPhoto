@@ -396,7 +396,7 @@ class SyncHostEngine:
             "lastPushError": self.gist_last_push_error,
             "lastPushCount": self.gist_last_push_count,
         }
-    def _collect_gist_attachments(self, max_tokens: int = 60, max_total_bytes: int = 5 * 1024 * 1024) -> dict[str, list[dict[str, Any]]]:
+    def _collect_gist_attachments(self, max_tokens: int = 40, max_total_bytes: int = 620 * 1024) -> dict[str, list[dict[str, Any]]]:
         if not self.cookies or not self.cached_records:
             return {}
         # 优先收集待办记录与最近 60 天的附件令牌，避免 Gist 体积过大
@@ -441,22 +441,22 @@ class SyncHostEngine:
                     raw, mime = self.download_attachment(it["fileId"])
                 except Exception:
                     continue
-                if it.get("isImage") and len(raw) > 150 * 1024:
+                if it.get("isImage") and len(raw) > 45 * 1024:
                     try:
                         from PIL import Image, ImageOps  # type: ignore
                         im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
                         if im.mode not in ("RGB", "L"):
                             im = im.convert("RGB")
-                        if im.width > 1024 or im.height > 1024:
-                            im.thumbnail((1024, 1024))
+                        if im.width > 760 or im.height > 760:
+                            im.thumbnail((760, 760))
                         buf = io.BytesIO()
-                        im.save(buf, format="JPEG", quality=72, optimize=True)
+                        im.save(buf, format="JPEG", quality=64, optimize=True)
                         raw = buf.getvalue()
                         mime = "image/jpeg"
                     except Exception:
                         pass
-                # 单个非图片文件超过 450KB 跳过，避免撑爆单文件 Gist 上限
-                if len(raw) > 450 * 1024 and not it.get("isImage"):
+                # 单个非图片文件超过 250KB 跳过，保持总附件包 < 1MB（手机端内联秒开、避免触发 raw_url 拦截）
+                if len(raw) > 250 * 1024 and not it.get("isImage"):
                     continue
                 if total_bytes + len(raw) > max_total_bytes:
                     continue
