@@ -280,6 +280,7 @@ def normalize_row(r: dict[str, Any], route: str = "") -> dict[str, Any] | None:
         "proveAttr": str(r.get("PROVE_ATTR") or "").strip(),
         "opAttr": str(r.get("OP_ATTR") or "").strip(),
         "recordKind": "return" if route == "#/reviewxj" else "leave",
+        "taskBucket": "",
         "destination": dest,
         "summary": str(r.get("REASON") or "").strip(),
         "source": "sync-host",
@@ -686,38 +687,62 @@ class SyncHostEngine:
                     return {"records": self.cached_records, "meta": {**self.cached_meta, "cached": True, "sessionExpired": True}}
                 raise PermissionError("LOGIN_REQUIRED")
             t0 = time.time()
-            # 依次完整翻页同步「请假审核(全部 ALL_TASK)」和「销假审核(全部 ALL_TASK)」
-            def _rev() -> list[dict[str, Any]]:
-                return self._fetch_pages("/qljfw/sys/emapflow/*default/index/queryUserTasks.do", {"taskType": "ALL_TASK", "appName": EMAP_APP, "module": "modules", "page": "review", "action": "getReviewData", "*order": "-CREATED_AT"}, "queryUserTasks", 25)
-            def _ret() -> list[dict[str, Any]]:
-                return self._fetch_pages("/qljfw/sys/emapflow/*default/index/queryUserTasks.do", {"taskType": "ALL_TASK", "nodeId": "usertask1,usertask2,usertask3,usertask4", "appName": EMAP_APP, "module": "modules", "page": "reviewxj", "action": "getCancelReviewData", "*order": "-CREATED_AT"}, "queryUserTasks", 25)
-            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
-                f_rev = pool.submit(_rev)
-                f_ret = pool.submit(_ret)
-                rev_rows = f_rev.result()
-                ret_rows = f_ret.result()
+            # 明确并发拉取 4 个独立分类：请假待办 / 请假已办 / 销假待办 / 销假已办
+            def _fetch_bucket(page: str, action: str, task_type: str, node_id: str = "") -> list[dict[str, Any]]:
+                params = {"taskType": task_type, "appName": EMAP_APP, "module": "modules", "page": page, "action": action, "*order": "-CREATED_AT"}
+                if node_id:
+                    params["nodeId"] = node_id
+                return self._fetch_pages("/qljfw/sys/emapflow/*default/index/queryUserTasks.do", params, "queryUserTasks", 25, 2000)
+            with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+                f_lt = pool.submit(_fetch_bucket, "review", "getReviewData", "NOTEND")
+                f_ld = pool.submit(_fetch_bucket, "review", "getReviewData", "ENDED")
+                f_rt = pool.submit(_fetch_bucket, "reviewxj", "getCancelReviewData", "NOTEND", "usertask1,usertask2,usertask3,usertask4")
+                f_rd = pool.submit(_fetch_bucket, "reviewxj", "getCancelReviewData", "ENDED", "usertask1,usertask2,usertask3,usertask4")
+                lt_rows = f_lt.result()
+                ld_rows = f_ld.result()
+                rt_rows = f_rt.result()
+                rd_rows = f_rd.result()
             merged: dict[str, dict[str, Any]] = {}
-            for rows, route in ((rev_rows, "#/review"), (ret_rows, "#/reviewxj")):
+            # 先放已办，再放待办（确保同一记录若在待办中优先归类为待办）
+            for rows, route, bucket in (
+                (ld_rows, "#/review", "请假已办"),
+                (rd_rows, "#/reviewxj", "销假已办"),
+                (lt_rows, "#/review", "请假待办"),
+                (rt_rows, "#/reviewxj", "销假待办"),
+            ):
                 for r in rows:
                     n = normalize_row(r, route)
                     if not n:
                         continue
                     key = f"{n['id']}_{n['recordKind']}"
-                    merged[key] = {**n, "id": key, "rawWid": n["id"]}
-            records = sorted(merged.values(), key=lambda x: str(x.get("startAt") or x.get("createdAt") or ""), reverse=True)
+                    merged[key] = {**n, "id": key, "rawWid": n["id"], "taskBucket": bucket}
+            records = sorted(
+                merged.values(),
+                key=lambda x: (0 if "待办" in str(x.get("taskBucket") or "") else 1, str(x.get("createdAt") or x.get("startAt") or "")),
+            )
+            # 待办放最前，同一组内按创建时间/离校时间倒序
+            records = sorted(
+                merged.values(),
+                key=lambda x: (1 if "待办" in str(x.get("taskBucket") or "") else 0, str(x.get("createdAt") or x.get("startAt") or "")),
+                reverse=True,
+            )
             cost = round(time.time() - t0, 2)
             self.last_sync_ts = time.time()
             self.cached_records = records
             self.cached_meta = {
-                "reviewCount": len(rev_rows),
-                "returnCount": len(ret_rows),
+                "leaveTodoCount": len(lt_rows),
+                "leaveDoneCount": len(ld_rows),
+                "returnTodoCount": len(rt_rows),
+                "returnDoneCount": len(rd_rows),
+                "reviewCount": len(lt_rows) + len(ld_rows),
+                "returnCount": len(rt_rows) + len(rd_rows),
                 "totalMerged": len(records),
                 "elapsedSec": cost,
                 "syncedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "cached": False,
             }
             self._save_cache()
-            print(f"[SyncHost] 全量翻页同步完成 ({cost}s): 请假审核(全部)={len(rev_rows)} 销假审核(全部)={len(ret_rows)} 合并={len(records)}")
+            print(f"[SyncHost] 4分类同步完成 ({cost}s): 请假待办={len(lt_rows)} 请假已办={len(ld_rows)} 销假待办={len(rt_rows)} 销假已办={len(rd_rows)} 合并={len(records)}")
             self._maybe_auto_push_gist()
             return {"records": records, "meta": self.cached_meta}
 

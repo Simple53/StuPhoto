@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r1';
+  const BUILD_REVISION = '0.0.4-r2';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -1860,10 +1860,10 @@
   }
   const PRESENCE_META = {
     '逾期待核': { cls: 'st-overdue', color: '#dc2626', priority: 5, label: '逾期待核' },
-    '待核销':   { cls: 'st-return',  color: '#ea580c', priority: 4, label: '待核销' },
-    '请假中':   { cls: 'st-leaving', color: '#d97706', priority: 3, label: '请假中' },
-    '假期内':   { cls: 'st-approved',color: '#2563eb', priority: 2, label: '假期内' },
-    '需核实':   { cls: 'st-verify',  color: '#7c3aed', priority: 1, label: '需核实' },
+    '逾期待批': { cls: 'st-verify',  color: '#7c3aed', priority: 4, label: '逾期待批' },
+    '待核销':   { cls: 'st-return',  color: '#ea580c', priority: 3, label: '待核销' },
+    '离校':     { cls: 'st-leaving', color: '#d97706', priority: 2, label: '离校' },
+    '待批假':   { cls: 'st-approved',color: '#2563eb', priority: 1, label: '待批假' },
     '在校':     { cls: 'st-in',      color: '#10b981', priority: 0, label: '在校' }
   };
   const LEAVE_NEXT_ACTION = {
@@ -1891,23 +1891,30 @@
     const a = parseLeaveDateMs(row.startAt, false);
     const b = parseLeaveDateMs(row.endAt, true);
     const state = String(row.status || '').trim();
-    if (state === '已销假' || state === '已驳回') return null;
-    if (state === '待销假') return PRESENCE_META['待核销'];
+    const bucket = String(row.taskBucket || '').trim();
+    if (state === '已销假' || state === '已驳回' || bucket === '销假已办') return null;
+    if (bucket === '销假待办' || state === '待销假') {
+      if (Number.isFinite(b) && nowMs > b) return PRESENCE_META['逾期待核'];
+      return PRESENCE_META['待核销'];
+    }
+    if (bucket === '请假待办' || ['待审批', '审核中'].includes(state)) {
+      if (Number.isFinite(b) && nowMs > b) return PRESENCE_META['逾期待批'];
+      return PRESENCE_META['待批假'];
+    }
     if (state === '请假中') {
       if (Number.isFinite(b) && nowMs > b) return PRESENCE_META['逾期待核'];
-      return PRESENCE_META['请假中'];
+      return PRESENCE_META['离校'];
     }
     if (!Number.isFinite(a) || !Number.isFinite(b) || a > b || a > nowMs) return null;
-    if (['已批准', '已通过', '审核通过'].includes(state) && nowMs <= b) return PRESENCE_META['假期内'];
-    if (['已完成', '审核中', '待审批', '校方状态未知', '未知'].includes(state) && nowMs <= b) return PRESENCE_META['需核实'];
+    if (['已批准', '已通过', '审核通过', '已完成'].includes(state) && nowMs <= b) return PRESENCE_META['离校'];
     return null;
   }
   function getLeaveStatusStyle(row) {
     const p = evalLeaveRowPresence(row);
     if (p) return p;
-    if (row.status === '已销假') return PRESENCE_META['在校'];
+    if (row.status === '已销假' || row.taskBucket === '销假已办') return PRESENCE_META['在校'];
     if (row.status === '已驳回') return { cls: 'st-in', label: '已驳回' };
-    return PRESENCE_META['需核实'];
+    return PRESENCE_META['在校'];
   }
   function computeStudentPresence(studentId, nowMs = Date.now()) {
     let bestMeta = PRESENCE_META['在校'];
@@ -1966,6 +1973,7 @@
       proveAttr: String(raw.proveAttr || '').trim(),
       opAttr: String(raw.opAttr || '').trim(),
       recordKind: raw.recordKind === 'return' ? 'return' : 'leave',
+      taskBucket: String(raw.taskBucket || (raw.recordKind === 'return' ? (['待销假', '待审批', '审核中'].includes(status) ? '销假待办' : '销假已办') : (['待审批', '审核中'].includes(status) ? '请假待办' : '请假已办'))).trim(),
       destination: String(raw.destination || '').trim(),
       summary: String(raw.summary || raw.reason || '').trim(),
       source: String(raw.source || 'import')
@@ -2016,9 +2024,24 @@
     leaveFilterKey = key || 'ALL';
     renderLeavePane();
   }
+  let leaveRecordBucketFilter = 'ALL';
+  function setLeaveRecordBucket(bucket) {
+    leaveRecordBucketFilter = bucket || 'ALL';
+    renderLeavePane();
+  }
   function getStudentDorm(student) {
-    if (student.dormitory) return String(student.dormitory).trim();
-    if (student['宿舍']) return String(student['宿舍']).trim();
+    if (!student) return '未登记宿舍';
+    const preferred = ['现住宿地址', '住宿地址', 'dormitory', '宿舍', '宿舍号', '宿舍地址', '寝室', '寝室号'];
+    for (const k of preferred) {
+      const v = String(student[k] || '').trim();
+      if (v) return v;
+    }
+    for (const [k, rawV] of Object.entries(student)) {
+      if (/住宿|宿舍|寝室/.test(k)) {
+        const v = String(rawV || '').trim();
+        if (v) return v;
+      }
+    }
     const rec = leaveRecords.find(r => r.studentNumber === student.studentId && r.dormitory);
     return rec ? rec.dormitory : '未登记宿舍';
   }
@@ -2028,7 +2051,7 @@
     const subEl = document.getElementById('leaveTodaySubtitle');
     if (subEl) subEl.textContent = `今日 ${todayStr} 在校状态`;
     const range = getLeaveRangeBounds();
-    const counts = { '逾期待核': 0, '待核销': 0, '请假中': 0, '假期内': 0, '需核实': 0, '在校': 0 };
+    const counts = { '在校': 0, '离校': 0, '待批假': 0, '待核销': 0, '逾期待批': 0, '逾期待核': 0 };
     const rosterPresence = allStudents.map(s => {
       const p = computeStudentPresence(s.studentId, nowMs);
       counts[p.label] = (counts[p.label] || 0) + 1;
@@ -2036,12 +2059,12 @@
     });
     rosterPresence.sort((a, b) => (b.presence.priority - a.presence.priority) || String(a.student.studentId).localeCompare(String(b.student.studentId), 'zh-CN'));
     const filterOrder = [
-      { key: '逾期待核', cls: 'st-overdue', color: '#dc2626' },
+      { key: '在校', cls: 'st-in', color: '#10b981' },
+      { key: '离校', cls: 'st-leaving', color: '#d97706' },
+      { key: '待批假', cls: 'st-approved', color: '#2563eb' },
       { key: '待核销', cls: 'st-return', color: '#ea580c' },
-      { key: '请假中', cls: 'st-leaving', color: '#d97706' },
-      { key: '假期内', cls: 'st-approved', color: '#2563eb' },
-      { key: '需核实', cls: 'st-verify', color: '#7c3aed' },
-      { key: '在校', cls: 'st-in', color: '#10b981' }
+      { key: '逾期待批', cls: 'st-verify', color: '#7c3aed' },
+      { key: '逾期待核', cls: 'st-overdue', color: '#dc2626' }
     ];
     const summaryEl = document.getElementById('leaveStatusSummaryGrid');
     if (summaryEl) {
@@ -2114,15 +2137,45 @@
         return `<div class="flat-card" style="margin-bottom:8px;padding:12px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><div style="font-size:14px;font-weight:600;color:var(--text-main);">${escapeHtml(dormName)}</div><span style="font-size:11.5px;color:${awayCnt ? 'var(--wrong)' : 'var(--correct)'};font-weight:600;">${awayCnt ? `离校/待核 ${awayCnt}/${members.length}` : `全员在校 (${members.length}人)`}</span></div><div style="display:flex;flex-wrap:wrap;gap:6px;">${members.map(m => `<button type="button" class="flat-btn sm" style="padding:4px 9px;" onclick="openStudentDetailModal('${escapeHtml(m.student.studentId)}')"><span class="status-dot ${m.presence.cls}"></span><span>${escapeHtml(m.student.name)}</span></button>`).join('')}</div></div>`;
       }).join('');
     } else if (leaveSubView === 'records') {
-      if (!rangeRecords.length) {
-        container.innerHTML = `<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">所选时间范围（${range.start} 至 ${range.end}）内暂无请销假记录。可点击右上角「同步设置」同步校方数据。</div>`;
+      const bCounts = { 'ALL': rangeRecords.length, '请假待办': 0, '请假已办': 0, '销假待办': 0, '销假已办': 0 };
+      rangeRecords.forEach(r => { if (bCounts[r.taskBucket] !== undefined) bCounts[r.taskBucket]++; });
+      // 待办类条目不因日期范围被意外隐藏，始终完整展示
+      const todoAll = leaveRecords.filter(r => {
+        if (!String(r.taskBucket || '').includes('待办')) return false;
+        const stMeta = getLeaveStatusStyle(r);
+        if (leaveFilterKey !== 'ALL' && stMeta.label !== leaveFilterKey) return false;
+        if (!q) return true;
+        return `${r.studentNumber} ${r.studentName} ${r.dormitory} ${r.status} ${r.destination} ${r.summary} ${r.leaveType}`.toLowerCase().includes(q);
+      });
+      bCounts['请假待办'] = todoAll.filter(r => r.taskBucket === '请假待办').length;
+      bCounts['销假待办'] = todoAll.filter(r => r.taskBucket === '销假待办').length;
+      const pillBar = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${['ALL', '请假待办', '请假已办', '销假待办', '销假已办'].map(bk => {
+        const lbl = bk === 'ALL' ? '全部' : bk;
+        const active = leaveRecordBucketFilter === bk;
+        return `<button type="button" class="flat-btn sm ${active ? 'primary' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setLeaveRecordBucket('${bk}')">${lbl} (${bCounts[bk] || 0})</button>`;
+      }).join('')}</div>`;
+      const baseList = leaveRecordBucketFilter === '请假待办'
+        ? todoAll.filter(r => r.taskBucket === '请假待办')
+        : leaveRecordBucketFilter === '销假待办'
+          ? todoAll.filter(r => r.taskBucket === '销假待办')
+          : leaveRecordBucketFilter === 'ALL'
+            ? Array.from(new Map([...rangeRecords, ...todoAll].map(r => [r.id, r])).values())
+            : rangeRecords.filter(r => r.taskBucket === leaveRecordBucketFilter);
+      baseList.sort((a, b) => {
+        const ta = String(a.taskBucket || '').includes('待办') ? 1 : 0;
+        const tb = String(b.taskBucket || '').includes('待办') ? 1 : 0;
+        if (ta !== tb) return tb - ta;
+        return String(b.createdAt || b.startAt || '').localeCompare(String(a.createdAt || a.startAt || ''));
+      });
+      if (!baseList.length) {
+        container.innerHTML = `${pillBar}<div style="text-align:center;padding:30px 16px;color:var(--text-muted);font-size:13px;">当前筛选条件下暂无记录。</div>`;
         return;
       }
-      container.innerHTML = rangeRecords.slice(0, 200).map(r => {
+      container.innerHTML = pillBar + baseList.slice(0, 200).map(r => {
         const stMeta = getLeaveStatusStyle(r);
-        const kindTxt = r.recordKind === 'return' ? '销假' : '请假';
+        const bucketTxt = r.taskBucket || (r.recordKind === 'return' ? '销假已办' : '请假已办');
         const hasAtt = Boolean(r.proveAttr || r.opAttr);
-        return `<div class="leave-student-card ${stMeta.cls}" style="cursor:pointer;flex-direction:column;align-items:stretch;gap:6px;" onclick="openLeaveRecordDetail('${escapeHtml(r.id)}')"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div style="display:flex;align-items:center;gap:6px;min-width:0;"><span class="status-dot ${stMeta.cls}"></span><strong style="font-size:14px;">${escapeHtml(r.studentName)}</strong><span style="font-size:11.5px;color:var(--text-sub);">${escapeHtml(r.studentNumber)}${r.dormitory ? ` · ${escapeHtml(r.dormitory)}` : ''}</span></div><span class="status-pill-badge ${stMeta.cls}">${kindTxt} · ${escapeHtml(r.status)}</span></div><div style="font-size:12px;color:var(--text-sub);line-height:1.45;">${escapeHtml(formatLeaveRange(r))} · ${escapeHtml(r.leaveType || '请假')}${r.destination ? ` · ${escapeHtml(r.destination)}` : ''}${hasAtt ? ' · 含附件' : ''}${r.summary ? `<br>${escapeHtml(r.summary)}` : ''}</div></div>`;
+        return `<div class="leave-student-card ${stMeta.cls}" style="cursor:pointer;flex-direction:column;align-items:stretch;gap:6px;" onclick="openLeaveRecordDetail('${escapeHtml(r.id)}')"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div style="display:flex;align-items:center;gap:6px;min-width:0;"><span class="status-dot ${stMeta.cls}"></span><strong style="font-size:14px;">${escapeHtml(r.studentName)}</strong><span style="font-size:11.5px;color:var(--text-sub);">${escapeHtml(r.studentNumber)}${r.dormitory ? ` · ${escapeHtml(r.dormitory)}` : ''}</span></div><span class="status-pill-badge ${stMeta.cls}">${escapeHtml(bucketTxt)}</span></div><div style="font-size:12px;color:var(--text-sub);line-height:1.45;">${escapeHtml(formatLeaveRange(r))} · ${escapeHtml(r.leaveType || '请假')}${r.destination ? ` · ${escapeHtml(r.destination)}` : ''}${hasAtt ? ' · 含附件' : ''}${r.summary ? `<br>${escapeHtml(r.summary)}` : ''}</div></div>`;
       }).join('');
     } else if (leaveSubView === 'calendar') {
       const endDateObj = new Date(range.end + 'T00:00:00');
@@ -3108,13 +3161,12 @@
     }
   }
   async function triggerAutoLeaveSync(isSilent = false, force = false) {
-    // 1. 优先使用主浏览器 Tampermonkey 油猴插件（保留全部扩展与登录态，拉取后自动同步回工作电脑主机缓存）
-    const plug = await probeTampermonkeyPlugin(700);
-    if (plug.ready) {
-      await syncLeavesViaPlugin(isSilent);
+    // 1. 若已配置私有 GitHub Gist，一键同步直接绑定 Gist 拉取解密（手机/电脑统一秒速同步）
+    if (gistConfig && gistConfig.gistId && gistConfig.passphrase) {
+      await pullFromPrivateGist(isSilent);
       return;
     }
-    // 2. 手机或未装油猴时直接读取工作电脑私人同步主机缓存/实时同步
+    // 2. 否则尝试工作电脑私人同步主机
     try {
       const h = await bridgeFetch('/health', { timeoutMs: 2000 });
       if (h.ok && h.data && h.data.ok) {
@@ -3122,14 +3174,15 @@
         return;
       }
     } catch (e) {}
-    // 3. 若配置了私有 GitHub Gist 加密同步，自动/手动拉取并本地解密
-    if (gistConfig && gistConfig.gistId && gistConfig.passphrase) {
-      await pullFromPrivateGist(isSilent);
+    // 3. 最后尝试主浏览器 Tampermonkey 油猴插件
+    const plug = await probeTampermonkeyPlugin(700);
+    if (plug.ready) {
+      await syncLeavesViaPlugin(isSilent);
       return;
     }
     if (!isSilent) {
       openLeaveSyncSettings();
-      showToast('请先安装油猴脚本、启动同步主机或配置私有 Gist 同步', 3200);
+      showToast('请先配置私有 Gist 同步、启动同步主机或安装油猴脚本', 3200);
     }
   }
   async function clearEncryptedLeaveCredentials() {
@@ -4368,7 +4421,7 @@
     rateFlashMemory, selectQuizOption, submitCurrentQuizItem, navigateQuiz, handleQuizNextAction, openPhotoZoom,
     openSheetDrawer, submitFromSheetDrawer, jumpToQuizIndex, switchWrongSubTab, setReviewStrategy, setReviewStudyMode,
     setReviewBatchSize, setCustomBatchSize, startWrongOrFavDirect, startWrongOrFavByMajor, setExamCount, startMockExam,
-    reviewExamWrongs, switchLeaveSubView, selectLeaveCalendarDay, openLeaveRecordDetail, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
+    reviewExamWrongs, switchLeaveSubView, setLeaveRecordBucket, selectLeaveCalendarDay, openLeaveRecordDetail, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
     setLeaveFilter, openLeaveSyncSettings, openLeaveConnectModal, triggerAutoLeaveSync,
     refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, saveAndPullGistConfig, pullFromPrivateGist, pushBridgeToGistManual, clearGistConfig, changeLeaveAutoSyncHours, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
     clearEncryptedLeaveCredentials, handleImportLeaveFile, openAddLeaveModal, submitManualLeave,

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学情考核助手 (StuPhoto) - 请销假自动同步插件
 // @namespace    https://github.com/Simple53/StuPhoto
-// @version      1.0.8
+// @version      1.0.9
 // @description  绕过浏览器跨域限制，直接复用当前主浏览器校方登录态与扩展，自动翻页拉取请假审核与销假审核全部记录并同步至工作电脑主机（支持 GitHub 自动更新）。
 // @author       Simple53
 // @match        https://simple53.github.io/StuPhoto/*
@@ -241,42 +241,31 @@
       err.code = 'LOGIN_REQUIRED';
       throw err;
     }
-    emit(`登录态有效 (${Date.now() - t0}ms)，并发拉取「请假审核」与「销假审核」...`);
+    emit(`登录态有效 (${Date.now() - t0}ms)，并发拉取 4 个分类（请假待办 / 请假已办 / 销假待办 / 销假已办）...`);
     const tasks = [
-      () => fetchPaginated(
-        '请假审核',
-        '/qljfw/sys/emapflow/*default/index/queryUserTasks.do',
-        { taskType: 'ALL_TASK', appName: EMAP_APP_NAME, module: 'modules', page: 'review', action: 'getReviewData', '*order': '-CREATED_AT' },
-        'queryUserTasks',
-        25,
-        2000,
-        emit
-      ),
-      () => fetchPaginated(
-        '销假审核',
-        '/qljfw/sys/emapflow/*default/index/queryUserTasks.do',
-        { taskType: 'ALL_TASK', nodeId: 'usertask1,usertask2,usertask3,usertask4', appName: EMAP_APP_NAME, module: 'modules', page: 'reviewxj', action: 'getCancelReviewData', '*order': '-CREATED_AT' },
-        'queryUserTasks',
-        25,
-        2000,
-        emit
-      )
+      () => fetchPaginated('请假待办', '/qljfw/sys/emapflow/*default/index/queryUserTasks.do', { taskType: 'NOTEND', appName: EMAP_APP_NAME, module: 'modules', page: 'review', action: 'getReviewData', '*order': '-CREATED_AT' }, 'queryUserTasks', 25, 2000, emit),
+      () => fetchPaginated('请假已办', '/qljfw/sys/emapflow/*default/index/queryUserTasks.do', { taskType: 'ENDED', appName: EMAP_APP_NAME, module: 'modules', page: 'review', action: 'getReviewData', '*order': '-CREATED_AT' }, 'queryUserTasks', 25, 2000, emit),
+      () => fetchPaginated('销假待办', '/qljfw/sys/emapflow/*default/index/queryUserTasks.do', { taskType: 'NOTEND', nodeId: 'usertask1,usertask2,usertask3,usertask4', appName: EMAP_APP_NAME, module: 'modules', page: 'reviewxj', action: 'getCancelReviewData', '*order': '-CREATED_AT' }, 'queryUserTasks', 25, 2000, emit),
+      () => fetchPaginated('销假已办', '/qljfw/sys/emapflow/*default/index/queryUserTasks.do', { taskType: 'ENDED', nodeId: 'usertask1,usertask2,usertask3,usertask4', appName: EMAP_APP_NAME, module: 'modules', page: 'reviewxj', action: 'getCancelReviewData', '*order': '-CREATED_AT' }, 'queryUserTasks', 25, 2000, emit)
     ];
-    const [reviewRows, returnRows] = await runPool(tasks, 2);
-    emit(`正在合并去重（请假 ${reviewRows.length} · 销假 ${returnRows.length}）...`);
+    const [ltRows, ldRows, rtRows, rdRows] = await runPool(tasks, 4);
+    emit(`正在合并去重（请假待办 ${ltRows.length} · 请假已办 ${ldRows.length} · 销假待办 ${rtRows.length} · 销假已办 ${rdRows.length}）...`);
     const merged = new Map();
-    const layers = [[reviewRows, '#/review'], [returnRows, '#/reviewxj']];
-    for (const [rows, route] of layers) {
+    const layers = [[ldRows, '#/review', '请假已办'], [rdRows, '#/reviewxj', '销假已办'], [ltRows, '#/review', '请假待办'], [rtRows, '#/reviewxj', '销假待办']];
+    for (const [rows, route, bucket] of layers) {
       for (const r of rows) {
         const norm = normalizeRow(r, route);
         if (!norm) continue;
         const key = `${norm.id}_${norm.recordKind}`;
-        merged.set(key, { ...norm, id: key, rawWid: norm.id });
+        merged.set(key, { ...norm, id: key, rawWid: norm.id, taskBucket: bucket });
       }
     }
-    const records = Array.from(merged.values()).sort((a, b) =>
-      String(b.startAt || '').localeCompare(String(a.startAt || ''))
-    );
+    const records = Array.from(merged.values()).sort((a, b) => {
+      const ta = String(a.taskBucket || '').includes('待办') ? 1 : 0;
+      const tb = String(b.taskBucket || '').includes('待办') ? 1 : 0;
+      if (ta !== tb) return tb - ta;
+      return String(b.createdAt || b.startAt || '').localeCompare(String(a.createdAt || a.startAt || ''));
+    });
     const elapsedSec = Math.round(((Date.now() - t0) / 1000) * 100) / 100;
     const now = new Date();
     const syncedAt = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
@@ -284,8 +273,12 @@
     return {
       records,
       meta: {
-        reviewCount: reviewRows.length,
-        returnCount: returnRows.length,
+        leaveTodoCount: ltRows.length,
+        leaveDoneCount: ldRows.length,
+        returnTodoCount: rtRows.length,
+        returnDoneCount: rdRows.length,
+        reviewCount: ltRows.length + ldRows.length,
+        returnCount: rtRows.length + rdRows.length,
         queryCount: 0,
         totalMerged: records.length,
         filteredByRoster: cleanIds.length > 0,

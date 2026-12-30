@@ -542,10 +542,9 @@
           <div class="pane-section-title">请销假 · 在校状态</div>
           <div id="leaveTodaySubtitle" style="font-size:11.5px;color:var(--text-sub);margin-top:2px;"></div>
         </div>
-        <div style="display:flex;gap:8px;">
+        <div style="display:flex;gap:8px;flex-shrink:0;">
           <button class="flat-btn sm primary" id="btnLeaveAutoSyncTop" onclick="triggerAutoLeaveSync()">一键同步</button>
           <button class="flat-btn sm" onclick="openLeaveSyncSettings()">同步设置</button>
-          <button class="flat-btn sm" onclick="openAddLeaveModal()">登记请假</button>
         </div>
       </div>
       <div class="leave-filter-strip" id="leaveStatusSummaryGrid"></div>
@@ -707,7 +706,7 @@
           </div>
           <div class="card-desc">直接复用主浏览器校方登录态，单次大分页拉取全量请假/销假记录并支持在线预览附件，无需打开黑框。</div>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
-            <a class="flat-btn sm" href="./stuphoto-leave-sync.user.js" target="_blank" rel="noopener">安装 / 更新脚本 (v1.0.8)</a>
+            <a class="flat-btn sm" href="./stuphoto-leave-sync.user.js" target="_blank" rel="noopener">安装 / 更新脚本 (v1.0.9)</a>
             <button class="flat-btn sm" onclick="openSchoolLoginNoReferer()">新标签页打开校方页</button>
           </div>
         </div>
@@ -1180,6 +1179,6 @@
     </div>
   </div>
   <div class="toast-box" id="toastBox"></div>
-  <script src="app.js?v=0.0.4"></script>
+  <script src="app.js?v=0.0.4-r2"></script>
 </body>
 </html>
