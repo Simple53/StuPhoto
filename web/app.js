@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r3';
+  const BUILD_REVISION = '0.0.4-r4';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2013,7 +2013,17 @@
     return b >= startDay && a <= endDay;
   }
   function switchLeaveSubView(view) {
-    leaveSubView = ['presence', 'dorm', 'records', 'calendar', 'chart'].includes(view) ? view : 'presence';
+    leaveSubView = ['presence', 'dorm', 'calendar', 'chart'].includes(view) ? view : 'presence';
+    renderLeavePane();
+  }
+  let dormFilterBuilding = 'ALL';
+  let dormOnlyAway = false;
+  function setDormFilterBuilding(bldg) {
+    dormFilterBuilding = bldg || 'ALL';
+    renderLeavePane();
+  }
+  function toggleDormOnlyAway() {
+    dormOnlyAway = !dormOnlyAway;
     renderLeavePane();
   }
   function selectLeaveCalendarDay(dayStr) {
@@ -2106,7 +2116,7 @@
         return `<button class="leave-filter-chip ${active ? 'active' : ''}" onclick="setLeaveFilter('${active ? 'ALL' : f.key}')"><span class="leave-filter-num" style="color:${f.color};">${counts[f.key] || 0}</span><span class="leave-filter-lbl"><span class="status-dot ${f.cls}"></span>${f.key}</span></button>`;
       }).join('');
     }
-    ['presence', 'dorm', 'records', 'calendar', 'chart'].forEach(v => {
+    ['presence', 'dorm', 'calendar', 'chart'].forEach(v => {
       const id = 'btnLeaveView' + v.charAt(0).toUpperCase() + v.slice(1);
       document.getElementById(id)?.classList.toggle('active', leaveSubView === v);
     });
@@ -2148,21 +2158,40 @@
         return `<div class="leave-student-card ${presence.cls}" onclick="openStudentDetailModal('${escapeHtml(student.studentId)}')">${student.photo ? `<img class="search-avatar-thumb" src="${student.photo}" alt="">` : `<div class="search-avatar-thumb"></div>`}<div style="flex:1;min-width:0;"><div style="display:flex;align-items:center;gap:6px;"><span class="status-dot ${presence.cls}"></span><span style="font-size:14px;font-weight:600;color:var(--text-main);">${escapeHtml(student.name)}</span><span style="font-size:11.5px;color:var(--text-sub);">${escapeHtml(student.studentId)}</span></div><div style="font-size:11.5px;color:var(--text-sub);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(subLine)}</div></div><span class="status-pill-badge ${presence.cls}">${escapeHtml(presence.label)}</span></div>`;
       }).join('');
     } else if (leaveSubView === 'dorm') {
+      const allBuildingSet = new Set();
       const buildingMap = new Map();
       const sourceList = rosterPresence.length
         ? rosterPresence
         : Array.from(new Map(leaveRecords.map(r => [r.studentNumber, { student: { studentId: r.studentNumber, name: r.studentName }, presence: computeStudentPresence(r.studentNumber, nowMs), dorm: r.dormitory || '未登记宿舍' }])).values());
       sourceList.forEach(item => {
+        const { building } = parseDormBuildingRoom(item.dorm);
+        allBuildingSet.add(building);
+      });
+      const allBuildings = Array.from(allBuildingSet).sort((a, b) => {
+        if (a === '未登记宿舍') return 1;
+        if (b === '未登记宿舍') return -1;
+        return a.localeCompare(b, 'zh-CN', { numeric: true });
+      });
+      if (dormFilterBuilding !== 'ALL' && !allBuildingSet.has(dormFilterBuilding)) {
+        dormFilterBuilding = 'ALL';
+      }
+      sourceList.forEach(item => {
         if (leaveFilterKey !== 'ALL' && item.presence.label !== leaveFilterKey) return;
+        if (dormOnlyAway && item.presence.priority <= 0) return;
         if (q && !`${item.dorm} ${item.student.name} ${item.student.studentId}`.toLowerCase().includes(q)) return;
         const { building, room } = parseDormBuildingRoom(item.dorm);
+        if (dormFilterBuilding !== 'ALL' && building !== dormFilterBuilding) return;
         if (!buildingMap.has(building)) buildingMap.set(building, new Map());
         const roomMap = buildingMap.get(building);
         if (!roomMap.has(room)) roomMap.set(room, []);
         roomMap.get(room).push(item);
       });
+      const filterBarHtml = `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
+        <button type="button" class="flat-btn sm ${dormOnlyAway ? 'primary' : ''}" style="padding:3px 9px;font-size:11.5px;" onclick="toggleDormOnlyAway()">${dormOnlyAway ? '✓ 仅看异常·离校' : '仅看异常·离校'}</button>
+        ${allBuildings.length > 1 ? `<button type="button" class="flat-btn sm ${dormFilterBuilding === 'ALL' ? 'primary' : ''}" style="padding:3px 9px;font-size:11.5px;" onclick="setDormFilterBuilding('ALL')">全部楼栋</button>${allBuildings.map(b => `<button type="button" class="flat-btn sm ${dormFilterBuilding === b ? 'primary' : ''}" style="padding:3px 9px;font-size:11.5px;" onclick="setDormFilterBuilding('${escapeHtml(b)}')">${escapeHtml(b)}</button>`).join('')}` : ''}
+      </div>`;
       if (!buildingMap.size) {
-        container.innerHTML = `<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">暂无宿舍分组数据（导入含“现住宿地址/宿舍”列的学生表或同步校方记录即可展示）。</div>`;
+        container.innerHTML = `${filterBarHtml}<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">当前筛选条件下暂无宿舍数据。</div>`;
         return;
       }
       const buildingEntries = Array.from(buildingMap.entries()).sort((a, b) => {
@@ -2170,7 +2199,7 @@
         if (b[0] === '未登记宿舍') return -1;
         return a[0].localeCompare(b[0], 'zh-CN', { numeric: true });
       });
-      container.innerHTML = `<div class="dorm-building-grid">${buildingEntries.map(([bldgName, roomMap]) => {
+      container.innerHTML = filterBarHtml + `<div class="dorm-building-grid">${buildingEntries.map(([bldgName, roomMap]) => {
         const allMembers = Array.from(roomMap.values()).flat();
         const awayCnt = allMembers.filter(m => m.presence.priority > 0).length;
         const roomEntries = Array.from(roomMap.entries()).sort((a, b) => a[0].localeCompare(b[0], 'zh-CN', { numeric: true }));
@@ -2304,74 +2333,83 @@
       const renderAttError = (msg) => {
         if (box) box.innerHTML = `<div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:4px;">请假附件</div><div style="font-size:12px;color:var(--text-muted);">${escapeHtml(msg)}</div>`;
       };
-      // 1. 优先通过主浏览器油猴插件直接拉取附件（不依赖 bat 主机，直接复用浏览器登录态）
+      const renderGistAttItems = (items) => {
+        if (!box) return;
+        box.innerHTML = `<div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:6px;">请假附件（${items.length} 个 · 来自 Gist 加密同步）</div><div style="display:flex;flex-wrap:wrap;gap:8px;">${items.map(it => {
+          const safeUrl = escapeHtml(it.dataUrl || '');
+          const safeName = escapeHtml(it.name || 'attachment');
+          return it.isImage
+            ? `<a href="${safeUrl}" download="${safeName}" target="_blank" rel="noopener" style="display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--text-sub);font-size:11px;"><img src="${safeUrl}" alt="${safeName}" style="width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"><span style="max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeName}</span></a>`
+            : `<a class="flat-btn sm" href="${safeUrl}" download="${safeName}" target="_blank" rel="noopener">${safeName}</a>`;
+        }).join('')}</div>`;
+      };
+      // 1. 优先通过主浏览器油猴插件直接拉取附件（复用浏览器登录态）
       const plug = await probeTampermonkeyPlugin(500);
       if (plug.ready) {
         try {
           const listRes = await requestPluginAction('STUPHOTO_ATT_LIST_REQUEST', { tokens }, 20000);
           const items = Array.isArray(listRes?.items) ? listRes.items : [];
-          if (!items.length) return renderAttError('未查询到附件（若刚登录请刷新后重试）');
-          if (box) {
-            box.innerHTML = `<div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:6px;">请假附件（${items.length} 个）</div><div id="leaveAttGrid" style="display:flex;flex-wrap:wrap;gap:8px;"></div>`;
+          if (items.length) {
+            if (box) {
+              box.innerHTML = `<div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:6px;">请假附件（${items.length} 个）</div><div id="leaveAttGrid" style="display:flex;flex-wrap:wrap;gap:8px;"></div>`;
+            }
+            const grid = document.getElementById('leaveAttGrid');
+            let rendered = 0;
+            for (const it of items) {
+              try {
+                const f = await requestPluginAction('STUPHOTO_ATT_FILE_REQUEST', { fileId: it.fileId }, 25000);
+                if (!grid || !f?.dataUrl) continue;
+                const node = document.createElement('a');
+                node.href = f.dataUrl;
+                node.download = it.name || 'attachment';
+                node.target = '_blank';
+                node.rel = 'noopener';
+                if (it.isImage || String(f.mime || '').startsWith('image/')) {
+                  node.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--text-sub);font-size:11px;';
+                  node.innerHTML = `<img src="${f.dataUrl}" alt="${escapeHtml(it.name)}" style="width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"><span style="max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.name)}</span>`;
+                } else {
+                  node.className = 'flat-btn sm';
+                  node.textContent = it.name || '下载附件';
+                }
+                grid.appendChild(node);
+                rendered++;
+              } catch (e) {}
+            }
+            if (rendered > 0) return;
           }
-          const grid = document.getElementById('leaveAttGrid');
-          for (const it of items) {
-            try {
-              const f = await requestPluginAction('STUPHOTO_ATT_FILE_REQUEST', { fileId: it.fileId }, 25000);
-              if (!grid || !f?.dataUrl) continue;
-              const node = document.createElement('a');
-              node.href = f.dataUrl;
-              node.download = it.name || 'attachment';
-              node.target = '_blank';
-              node.rel = 'noopener';
-              if (it.isImage || String(f.mime || '').startsWith('image/')) {
-                node.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--text-sub);font-size:11px;';
-                node.innerHTML = `<img src="${f.dataUrl}" alt="${escapeHtml(it.name)}" style="width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"><span style="max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.name)}</span>`;
-              } else {
-                node.className = 'flat-btn sm';
-                node.textContent = it.name || '下载附件';
-              }
-              grid.appendChild(node);
-            } catch (e) {}
-          }
-          return;
-        } catch (err) {
-          if (err && err.code === 'LOGIN_REQUIRED') return renderAttError('校方登录已过期，请先在同步设置打开校方页登录');
-        }
+        } catch (err) {}
       }
-      // 2. 其次走私人同步主机代理（手机端 Tailscale / 局域网）
+      // 2. 其次走私人同步主机代理（Tailscale / 局域网）
       try {
         await ensureLocalBridgeBootstrap();
         const base = getSyncHostBaseUrl();
-        const res = await bridgeFetch(`/api/attachments/list?tokens=${encodeURIComponent(tokens.join(','))}`, { auth: true, timeoutMs: 12000 });
-        if (res.status === 401) return renderAttError('同步主机校方会话未登录或已过期，请在工作电脑登录后再查看');
+        const res = await bridgeFetch(`/api/attachments/list?tokens=${encodeURIComponent(tokens.join(','))}`, { auth: true, timeoutMs: 10000 });
         const items = (res.ok && Array.isArray(res.data?.items)) ? res.data.items : [];
-        if (!items.length) return renderAttError('未拉取到附件');
-        const tokParam = encodeURIComponent(localBridgeToken || leaveSessionToken || '');
-        if (box) {
-          box.innerHTML = `<div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:6px;">请假附件（${items.length} 个）</div><div style="display:flex;flex-wrap:wrap;gap:8px;">${items.map(it => {
-            const url = `${base}/api/attachments/file?fileId=${encodeURIComponent(it.fileId)}&name=${encodeURIComponent(it.name)}&token=${tokParam}`;
-            return it.isImage
-              ? `<a href="${url}" target="_blank" rel="noopener" style="display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--text-sub);font-size:11px;"><img src="${url}" alt="${escapeHtml(it.name)}" style="width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"><span style="max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.name)}</span></a>`
-              : `<a class="flat-btn sm" href="${url}" target="_blank" rel="noopener">${escapeHtml(it.name)}</a>`;
-          }).join('')}</div>`;
-        }
-      } catch (err) {
-        // 3. 兜底从私有 GitHub Gist 拉取并解密附件包（支持手机端离线查看）
-        const gistItems = await loadGistAttachmentsForTokens(tokens);
-        if (gistItems.length) {
+        if (items.length) {
+          const tokParam = encodeURIComponent(localBridgeToken || leaveSessionToken || '');
           if (box) {
-            box.innerHTML = `<div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:6px;">请假附件（${gistItems.length} 个 · 来自 Gist 加密同步）</div><div style="display:flex;flex-wrap:wrap;gap:8px;">${gistItems.map(it => {
-              const safeUrl = escapeHtml(it.dataUrl || '');
-              const safeName = escapeHtml(it.name || 'attachment');
+            box.innerHTML = `<div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:6px;">请假附件（${items.length} 个）</div><div style="display:flex;flex-wrap:wrap;gap:8px;">${items.map(it => {
+              const url = `${base}/api/attachments/file?fileId=${encodeURIComponent(it.fileId)}&name=${encodeURIComponent(it.name)}&token=${tokParam}`;
               return it.isImage
-                ? `<a href="${safeUrl}" download="${safeName}" target="_blank" rel="noopener" style="display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--text-sub);font-size:11px;"><img src="${safeUrl}" alt="${safeName}" style="width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"><span style="max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeName}</span></a>`
-                : `<a class="flat-btn sm" href="${safeUrl}" download="${safeName}" target="_blank" rel="noopener">${safeName}</a>`;
+                ? `<a href="${url}" target="_blank" rel="noopener" style="display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--text-sub);font-size:11px;"><img src="${url}" alt="${escapeHtml(it.name)}" style="width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"><span style="max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(it.name)}</span></a>`
+                : `<a class="flat-btn sm" href="${url}" target="_blank" rel="noopener">${escapeHtml(it.name)}</a>`;
             }).join('')}</div>`;
           }
           return;
         }
-        renderAttError('暂未从 Gist 同步到该条附件（请在工作电脑更新并执行一次「主机手动推送 Gist」，或连接同步主机/新版油猴脚本）');
+      } catch (err) {}
+      // 3. 无论油猴或主机是否返回 401/空列表，均自动回退到私有 GitHub Gist 加密附件包
+      const gistItems = await loadGistAttachmentsForTokens(tokens);
+      if (gistItems.length) {
+        renderGistAttItems(gistItems);
+        return;
+      }
+      if (!gistConfig.gistId || !gistConfig.passphrase) {
+        renderAttError('未配置私有 Gist，且油猴插件/同步主机暂不可用');
+      } else if (!gistAttFileMeta) {
+        renderAttError('私有 Gist 中尚无加密附件包（stuphoto_attachments.enc.json）：请在工作电脑重启同步主机、确认已登录校方账号后点击「拉取并推送 Gist」');
+      } else {
+        renderAttError('Gist 附件包中未包含该条记录的附件（仅同步待办及近 60 天记录的附件，且单非图片文件 ≤450KB）');
       }
     }
   }
@@ -2698,7 +2736,7 @@
   }
   async function pushBridgeToGistManual() {
     const resEl = document.getElementById('gistSyncResult');
-    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在通知工作电脑加密推送到私有 Gist...</span>`;
+    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在通知工作电脑拉取最新校方数据并加密推送到私有 Gist...</span>`;
     try {
       await ensureLocalBridgeBootstrap();
       const gid = parseGistIdClient(document.getElementById('gistIdInput')?.value || gistConfig.gistId);
@@ -2710,10 +2748,12 @@
         await persistAuthBundle().catch(() => {});
         await bridgeFetch('/api/gist/config', { method: 'POST', auth: true, jsonBody: gistConfig, timeoutMs: 6000 });
       }
-      const r = await bridgeFetch('/api/gist/push', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 25000 });
+      const r = await bridgeFetch('/api/gist/push', { method: 'POST', auth: true, jsonBody: { forceSync: true }, timeoutMs: 45000 });
       if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
       const attCnt = r.data?.attachmentsCount ?? 0;
-      const msg = `主机已加密推送 ${r.data?.lastPushCount ?? 0} 条记录${attCnt ? `、${attCnt} 个附件` : ''}到私有 Gist（${r.data?.lastPushedAt || '刚刚'}）`;
+      const refTxt = r.data?.refreshed ? '（已先拉取校方最新数据）' : '（未检测到校方 Cookie，仅推送本地缓存）';
+      const attWarn = (!attCnt && r.data?.attNote === 'no_cookies') ? ' · 未打包附件' : '';
+      const msg = `主机已加密推送 ${r.data?.lastPushCount ?? 0} 条记录${attCnt ? `、${attCnt} 个附件` : ''}${attWarn}到私有 Gist ${refTxt}（${r.data?.lastPushedAt || '刚刚'}）`;
       if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">${escapeHtml(msg)}</span>`;
       showToast('已推送到私有 Gist', 2600);
     } catch (err) {
@@ -2784,10 +2824,16 @@
   let pendingRetryAfterLogin = false;
   let leaveAutoSyncIntervalTimer = null;
   const tmPendingRequests = new Map();
+  const AUTO_SYNC_MIN_PRESETS = [0, 10, 20, 30, 60, 180, 360, 720, 1440];
+  function getLeaveAutoSyncMinutes() {
+    const m = Number(appConfig.leaveAutoSyncMinutes);
+    if (Number.isFinite(m) && m >= 0) return m;
+    const h = Number(appConfig.leaveAutoSyncHours);
+    if (Number.isFinite(h) && h >= 0) return Math.round(h * 60);
+    return 360; // 默认每 6 小时（360分钟）自动静默同步
+  }
   function getLeaveAutoSyncHours() {
-    const v = Number(appConfig.leaveAutoSyncHours);
-    if (Number.isFinite(v) && v >= 0) return v;
-    return 6; // 默认每 6 小时自动静默同步
+    return getLeaveAutoSyncMinutes() / 60;
   }
   function getLastAutoLeaveSyncAt() {
     try { return Number(localStorage.getItem(STORAGE_KEY_LEAVE_AUTO_SYNC_AT) || 0) || 0; } catch (e) { return 0; }
@@ -2795,37 +2841,85 @@
   function setLastAutoLeaveSyncAt(ts) {
     try { localStorage.setItem(STORAGE_KEY_LEAVE_AUTO_SYNC_AT, String(ts)); } catch (e) {}
   }
+  function formatSyncIntervalLabel(mins) {
+    if (mins <= 0) return '已关闭';
+    if (mins % 60 === 0 && mins >= 60) return `每 ${mins / 60} 小时`;
+    return `每 ${mins} 分钟`;
+  }
   function updateLeaveAutoScheduleUI() {
-    const hours = getLeaveAutoSyncHours();
-    const sel = document.getElementById('leaveAutoSyncHoursSel');
-    if (sel) sel.value = String(hours);
+    const mins = getLeaveAutoSyncMinutes();
+    const sel = document.getElementById('leaveAutoSyncMinSel');
+    const customWrap = document.getElementById('leaveAutoSyncCustomWrap');
+    const customInput = document.getElementById('leaveAutoSyncCustomMinInput');
+    if (sel) {
+      if (AUTO_SYNC_MIN_PRESETS.includes(mins)) {
+        sel.value = String(mins);
+        if (customWrap) customWrap.style.display = 'none';
+      } else {
+        sel.value = 'custom';
+        if (customWrap) customWrap.style.display = 'inline-flex';
+        if (customInput) customInput.value = String(mins);
+      }
+    }
     const txt = document.getElementById('leaveAutoScheduleText');
     if (!txt) return;
-    if (hours <= 0) {
+    if (mins <= 0) {
       txt.textContent = '自动定时同步：已关闭（仅手动点击同步）';
       return;
     }
+    const label = formatSyncIntervalLabel(mins);
     const lastAt = getLastAutoLeaveSyncAt();
     if (!lastAt) {
-      txt.textContent = `自动同步：每 ${hours} 小时自动静默拉取（就绪后立即同步）`;
+      txt.textContent = `自动同步：${label}（就绪后立即触发）`;
       return;
     }
-    const nextAt = lastAt + hours * 3600 * 1000;
+    const nextAt = lastAt + mins * 60 * 1000;
     const remainMin = Math.max(0, Math.ceil((nextAt - Date.now()) / 60000));
     const remainStr = remainMin >= 60
       ? `${Math.floor(remainMin / 60)}小时${remainMin % 60 ? (remainMin % 60) + '分' : ''}`
       : `${remainMin}分钟`;
     txt.textContent = remainMin === 0
-      ? `自动同步：每 ${hours} 小时 · 即将自动拉取`
-      : `自动同步：每 ${hours} 小时 · 下次约 ${remainStr} 后`;
+      ? `自动同步：${label} · 即将自动拉取`
+      : `自动同步：${label} · 下次约 ${remainStr} 后`;
   }
-  function changeLeaveAutoSyncHours(val) {
-    const h = Math.max(0, Number(val) || 0);
-    appConfig.leaveAutoSyncHours = h;
+  async function applyLeaveAutoSyncMinutes(mins) {
+    const clean = Math.max(0, Math.min(1440, Math.round(Number(mins) || 0)));
+    appConfig.leaveAutoSyncMinutes = clean;
+    appConfig.leaveAutoSyncHours = clean / 60;
     saveConfig();
     updateLeaveAutoScheduleUI();
-    showToast(h > 0 ? `已设为每 ${h} 小时自动同步请销假记录` : '已关闭定时自动同步', 2200);
-    if (h > 0) maybeRunScheduledLeaveSync();
+    // 同步下发到工作电脑同步主机，立即生效无需重启 bat
+    try {
+      await ensureLocalBridgeBootstrap();
+      await bridgeFetch('/api/sync/config', { method: 'POST', auth: true, jsonBody: { syncMinutes: clean }, timeoutMs: 4000 });
+    } catch (e) {}
+    showToast(clean > 0 ? `已设为${formatSyncIntervalLabel(clean)}自动同步` : '已关闭定时自动同步', 2200);
+    if (clean > 0) maybeRunScheduledLeaveSync();
+  }
+  function changeLeaveAutoSyncPreset(val) {
+    const customWrap = document.getElementById('leaveAutoSyncCustomWrap');
+    const customInput = document.getElementById('leaveAutoSyncCustomMinInput');
+    if (val === 'custom') {
+      if (customWrap) customWrap.style.display = 'inline-flex';
+      if (customInput) {
+        if (!customInput.value) customInput.value = String(getLeaveAutoSyncMinutes() || 20);
+        customInput.focus();
+      }
+      return;
+    }
+    if (customWrap) customWrap.style.display = 'none';
+    applyLeaveAutoSyncMinutes(Number(val) || 0);
+  }
+  function applyCustomLeaveAutoSyncMin() {
+    const customInput = document.getElementById('leaveAutoSyncCustomMinInput');
+    const v = Math.round(Number(customInput?.value || 0));
+    if (!Number.isFinite(v) || v < 1 || v > 1440) {
+      return showToast('请输入 1～1440 之间的分钟数');
+    }
+    applyLeaveAutoSyncMinutes(v);
+  }
+  function changeLeaveAutoSyncHours(val) {
+    applyLeaveAutoSyncMinutes(Math.round((Number(val) || 0) * 60));
   }
   function openSchoolLoginNoReferer() {
     const rawUrl = String(document.getElementById('leaveEmapEntryUrl')?.value || '').trim() || leaveEmapEntryUrl || DEFAULT_NNU_EMAP_URL;
@@ -2971,10 +3065,10 @@
   }
   async function maybeRunScheduledLeaveSync(forceOnLoginReturn = false) {
     if (leaveSyncInFlight) return;
-    const hours = getLeaveAutoSyncHours();
-    if (!forceOnLoginReturn && hours <= 0) return;
+    const mins = getLeaveAutoSyncMinutes();
+    if (!forceOnLoginReturn && mins <= 0) return;
     const lastAt = getLastAutoLeaveSyncAt();
-    const due = forceOnLoginReturn || !lastAt || (Date.now() - lastAt >= hours * 3600 * 1000);
+    const due = forceOnLoginReturn || !lastAt || (Date.now() - lastAt >= mins * 60 * 1000);
     if (!due) {
       updateLeaveAutoScheduleUI();
       return;
@@ -2983,6 +3077,10 @@
     if (plug.ready) {
       await syncLeavesViaPlugin(true);
       return;
+    }
+    if (gistConfig.gistId && gistConfig.passphrase) {
+      const ok = await pullFromPrivateGist(true);
+      if (ok) { updateLeaveAutoScheduleUI(); return; }
     }
     try {
       await ensureLocalBridgeBootstrap();
@@ -3157,9 +3255,11 @@
         }
         const schedEl = document.getElementById('leaveAutoScheduleText');
         if (schedEl) {
+          const intvMins = d.autoSyncMinutes !== undefined ? Number(d.autoSyncMinutes) : Math.round((Number(d.autoSyncHours) || 6) * 60);
+          const intvLbl = formatSyncIntervalLabel(intvMins);
           schedEl.textContent = d.lastSyncedAt
-            ? `上次同步 ${d.lastSyncedAt.slice(5, 16)} · 每 ${d.autoSyncHours || 6}h 自动同步`
-            : `每 ${d.heartbeatMin || 10}min 心跳保活 · 每 ${d.autoSyncHours || 6}h 自动同步`;
+            ? `上次同步 ${d.lastSyncedAt.slice(5, 16)} · ${intvLbl}自动同步`
+            : `每 ${d.heartbeatMin || 10}min 心跳保活 · ${intvLbl}自动同步`;
         }
         if (d.hasEncryptedSession && cryptoEl && cryptoBox) {
           cryptoBox.style.display = 'flex';
@@ -4549,9 +4649,9 @@
     rateFlashMemory, selectQuizOption, submitCurrentQuizItem, navigateQuiz, handleQuizNextAction, openPhotoZoom,
     openSheetDrawer, submitFromSheetDrawer, jumpToQuizIndex, switchWrongSubTab, setReviewStrategy, setReviewStudyMode,
     setReviewBatchSize, setCustomBatchSize, startWrongOrFavDirect, startWrongOrFavByMajor, setExamCount, startMockExam,
-    reviewExamWrongs, switchLeaveSubView, setLeaveRecordBucket, selectLeaveCalendarDay, openLeaveRecordDetail, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
+    reviewExamWrongs, switchLeaveSubView, setLeaveRecordBucket, setDormFilterBuilding, toggleDormOnlyAway, selectLeaveCalendarDay, openLeaveRecordDetail, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
     setLeaveFilter, openLeaveSyncSettings, openLeaveConnectModal, triggerAutoLeaveSync,
-    refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, saveAndPullGistConfig, pullFromPrivateGist, pushBridgeToGistManual, clearGistConfig, changeLeaveAutoSyncHours, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
+    refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, saveAndPullGistConfig, pullFromPrivateGist, pushBridgeToGistManual, clearGistConfig, changeLeaveAutoSyncHours, changeLeaveAutoSyncPreset, applyCustomLeaveAutoSyncMin, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
     clearEncryptedLeaveCredentials, handleImportLeaveFile, openAddLeaveModal, submitManualLeave,
     advanceLeaveRecord, quickCloseLeave, deleteLeaveRecord, exportLeaveRecordsJson, clearAllLeaveRecords, changeCalendarMonth,
     resetCalendarToThisMonth, selectCalendarDate, switchSettingsSubTab, openSettingsSection, closeSettingsDetail, toggleAutoCheckUpdate,

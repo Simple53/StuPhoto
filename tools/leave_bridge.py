@@ -49,6 +49,7 @@ SESSION_FILE = DATA_DIR / "emap_session.dpapi.json"
 CACHE_FILE = DATA_DIR / "leaves_cache.dpapi.json"
 TOKEN_FILE = DATA_DIR / "host_token.dpapi.json"
 GIST_CONFIG_FILE = DATA_DIR / "gist_config.dpapi.json"
+SYNC_CONFIG_FILE = DATA_DIR / "sync_config.dpapi.json"
 GIST_FILENAME = "stuphoto_leaves.enc.json"
 GIST_ATT_FILENAME = "stuphoto_attachments.enc.json"
 GIST_KDF_ITER = 100000
@@ -293,6 +294,8 @@ class SyncHostEngine:
         self.stop_event = threading.Event()
         self.heartbeat_min = max(1, heartbeat_min)
         self.sync_hours = max(0.0, sync_hours)
+        self.sync_minutes = self.sync_hours * 60.0
+        self.sync_cfg_event = threading.Event()
         self.entry_url = DEFAULT_ENTRY_URL
         self.cookies: dict[str, str] = {}
         self.remember = True
@@ -336,6 +339,27 @@ class SyncHostEngine:
             self.gist_config = g
             self.gist_last_pushed_at = str(g.get("lastPushedAt") or "")
             self.gist_last_push_count = int(g.get("lastPushCount") or 0)
+        sc = load_encrypted_json(SYNC_CONFIG_FILE)
+        if isinstance(sc, dict) and sc.get("syncMinutes") is not None:
+            try:
+                m = max(0.0, float(sc["syncMinutes"]))
+                self.sync_minutes = m
+                self.sync_hours = round(m / 60.0, 4)
+            except Exception:
+                pass
+    def set_sync_minutes(self, minutes: float) -> dict[str, Any]:
+        m = max(0.0, float(minutes))
+        if 0 < m < 1:
+            m = 1.0
+        self.sync_minutes = m
+        self.sync_hours = round(m / 60.0, 4)
+        try:
+            save_encrypted_json(SYNC_CONFIG_FILE, {"syncMinutes": self.sync_minutes})
+        except Exception:
+            pass
+        self.sync_cfg_event.set()
+        print(f"[SyncHost] 已更新自动同步间隔：{'已关闭' if m <= 0 else f'每 {m:g} 分钟'}")
+        return {"ok": True, "autoSyncMinutes": self.sync_minutes, "autoSyncHours": self.sync_hours}
     def save_gist_config(self, gist_id: str, token: str, passphrase: str, auto_push: bool = True) -> dict[str, Any]:
         gid = parse_gist_id(gist_id)
         if not gid:
@@ -467,6 +491,7 @@ class SyncHostEngine:
             GIST_FILENAME: {"content": json.dumps(env, ensure_ascii=False)}
         }
         att_count = 0
+        att_note = ""
         if self.cookies:
             try:
                 by_token = self._collect_gist_attachments()
@@ -477,8 +502,14 @@ class SyncHostEngine:
                         pw,
                     )
                     files_patch[GIST_ATT_FILENAME] = {"content": json.dumps(att_env, ensure_ascii=False)}
+                else:
+                    att_note = "no_attachments_fetched"
             except Exception as e:
+                att_note = str(e)
                 print(f"[SyncHost] 收集附件推送 Gist 失败（不影响记录推送）: {e}", file=sys.stderr)
+        else:
+            att_note = "no_cookies"
+            print("[SyncHost] 提示：当前主机未持有校方 Cookie，跳过附件打包（保留 Gist 已有附件）")
         body = json.dumps({"files": files_patch}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             f"https://api.github.com/gists/{gid}",
@@ -513,7 +544,7 @@ class SyncHostEngine:
         except Exception:
             pass
         print(f"[SyncHost] 已加密推送到私有 Gist ({gid[:8]}...): {env['count']} 条记录, {att_count} 个附件")
-        return {"ok": True, "attachmentsCount": att_count, **self.gist_status()}
+        return {"ok": True, "attachmentsCount": att_count, "attNote": att_note, **self.gist_status()}
     def _maybe_auto_push_gist(self) -> None:
         if self.gist_config.get("autoPush") and self.gist_status()["configured"]:
             try:
@@ -775,7 +806,7 @@ class SyncHostEngine:
             self.saved_student_ids = clean_ids
         elif self.saved_student_ids:
             clean_ids = self.saved_student_ids
-        if not force and self.cached_records and self.sync_hours > 0 and (time.time() - self.last_sync_ts < self.sync_hours * 3600):
+        if not force and self.cached_records and self.sync_minutes > 0 and (time.time() - self.last_sync_ts < self.sync_minutes * 60):
             return {"records": self.cached_records, "meta": {**self.cached_meta, "cached": True}}
         with self.sync_lock:
             if not self.probe_session(allow_cdp=True):
@@ -968,8 +999,8 @@ class SyncHostEngine:
     def status_dict(self, port: int) -> dict[str, Any]:
         alive_min = int((time.time() - self.alive_since) / 60) if self.logged_in and self.alive_since else 0
         next_sync_min = 0
-        if self.sync_hours > 0 and self.last_sync_ts > 0:
-            next_sync_min = max(0, int((self.last_sync_ts + self.sync_hours * 3600 - time.time()) / 60))
+        if self.sync_minutes > 0 and self.last_sync_ts > 0:
+            next_sync_min = max(0, int((self.last_sync_ts + self.sync_minutes * 60 - time.time()) / 60))
         return {
             "ok": True,
             "port": port,
@@ -982,6 +1013,7 @@ class SyncHostEngine:
             "lastHeartbeatAt": self.last_heartbeat_at,
             "lastHeartbeatOk": self.last_heartbeat_ok,
             "aliveMinutes": alive_min,
+            "autoSyncMinutes": self.sync_minutes,
             "autoSyncHours": self.sync_hours,
             "cachedCount": len(self.cached_records),
             "lastSyncedAt": self.cached_meta.get("syncedAt", ""),
@@ -998,10 +1030,14 @@ class SyncHostEngine:
                     ok = self.probe_session(allow_cdp=True, is_heartbeat=True)
                     print(f"[SyncHost] 心跳 #{self.heartbeat_count} ({self.last_heartbeat_at}): {'存活' if ok else '已过期/未登录'}")
         def _sync_loop() -> None:
-            while not self.stop_event.wait(60):
-                if self.sync_hours <= 0 or not self.logged_in:
+            while not self.stop_event.is_set():
+                self.sync_cfg_event.wait(timeout=15)
+                self.sync_cfg_event.clear()
+                if self.stop_event.is_set():
+                    break
+                if self.sync_minutes <= 0 or not self.logged_in:
                     continue
-                if time.time() - self.last_sync_ts >= self.sync_hours * 3600:
+                if time.time() - self.last_sync_ts >= self.sync_minutes * 60:
                     try:
                         self.sync_leaves(force=True)
                     except Exception as e:
@@ -1155,10 +1191,20 @@ def make_handler(engine: SyncHostEngine, host_token: str, port: int):
                     return self._json({"ok": True, "message": "已清除校方会话"})
                 if path == "/cache/purge":
                     return self._json(engine.purge_cache())
+                if path == "/api/sync/config":
+                    return self._json(engine.set_sync_minutes(float(body.get("syncMinutes") or 0)))
                 if path == "/api/gist/config":
                     return self._json(engine.save_gist_config(str(body.get("gistId") or ""), str(body.get("token") or ""), str(body.get("passphrase") or ""), bool(body.get("autoPush", True))))
                 if path == "/api/gist/push":
-                    return self._json(engine.push_to_gist())
+                    refreshed = False
+                    if body.get("forceSync", True) and engine.cookies:
+                        try:
+                            engine.sync_leaves(force=True)
+                            refreshed = True
+                        except Exception as e:
+                            print(f"[SyncHost] 推送前刷新校方数据失败，继续推送缓存: {e}", file=sys.stderr)
+                    res = engine.push_to_gist()
+                    return self._json({**res, "refreshed": refreshed})
                 if path == "/api/gist/clear":
                     return self._json(engine.clear_gist_config())
                 if path in ("/leaves/sync", "/api/leaves/sync"):

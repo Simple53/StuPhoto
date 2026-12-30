@@ -575,7 +575,6 @@
           <div class="seg-group" style="display:flex;flex:1;min-width:240px;">
             <button class="seg-btn active" style="flex:1;padding:5px 6px;" id="btnLeaveViewPresence" onclick="switchLeaveSubView('presence')">在校</button>
             <button class="seg-btn" style="flex:1;padding:5px 6px;" id="btnLeaveViewDorm" onclick="switchLeaveSubView('dorm')">宿舍</button>
-            <button class="seg-btn" style="flex:1;padding:5px 6px;" id="btnLeaveViewRecords" onclick="switchLeaveSubView('records')">记录</button>
             <button class="seg-btn" style="flex:1;padding:5px 6px;" id="btnLeaveViewCalendar" onclick="switchLeaveSubView('calendar')">日历</button>
             <button class="seg-btn" style="flex:1;padding:5px 6px;" id="btnLeaveViewChart" onclick="switchLeaveSubView('chart')">图表</button>
           </div>
@@ -698,16 +697,26 @@
           </div>
           <div id="leaveBridgeStatusBox" style="margin-top:8px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;color:var(--text-sub);">
             <div id="leaveBridgeStatusText">正在检测同步状态...</div>
-            <div id="leaveAutoScheduleRow" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border);padding-top:10px;">
-              <span id="leaveAutoScheduleText">每 10 分钟心跳保活 · 每 6 小时自动同步</span>
-              <select id="leaveAutoSyncHoursSel" class="flat-select" style="width:auto;padding:4px 8px;font-size:12px;" onchange="changeLeaveAutoSyncHours(this.value)">
-                <option value="0">关闭自动</option>
-                <option value="1">每 1 小时</option>
-                <option value="3">每 3 小时</option>
-                <option value="6" selected>每 6 小时</option>
-                <option value="12">每 12 小时</option>
-                <option value="24">每 24 小时</option>
-              </select>
+            <div id="leaveAutoScheduleRow" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border);padding-top:10px;">
+              <span id="leaveAutoScheduleText" style="flex:1;min-width:140px;">每 10 分钟心跳保活 · 每 6 小时自动同步</span>
+              <div style="display:flex;align-items:center;gap:6px;">
+                <select id="leaveAutoSyncMinSel" class="flat-select" style="width:auto;padding:4px 8px;font-size:12px;" onchange="changeLeaveAutoSyncPreset(this.value)">
+                  <option value="0">关闭自动</option>
+                  <option value="10">每 10 分钟</option>
+                  <option value="20">每 20 分钟</option>
+                  <option value="30">每 30 分钟</option>
+                  <option value="60">每 1 小时</option>
+                  <option value="180">每 3 小时</option>
+                  <option value="360" selected>每 6 小时</option>
+                  <option value="720">每 12 小时</option>
+                  <option value="1440">每 24 小时</option>
+                  <option value="custom">自定义</option>
+                </select>
+                <div id="leaveAutoSyncCustomWrap" style="display:none;align-items:center;gap:4px;">
+                  <input id="leaveAutoSyncCustomMinInput" type="number" min="1" max="1440" class="leave-input" style="width:64px;padding:4px 6px;font-size:12px;" placeholder="分钟">
+                  <button type="button" class="flat-btn sm" style="padding:4px 8px;" onclick="applyCustomLeaveAutoSyncMin()">设定</button>
+                </div>
+              </div>
             </div>
             <div id="leaveCryptoStatusBox" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border);padding-top:10px;">
               <span id="leaveCryptoStatusText">本机未保存加密会话</span>
@@ -763,7 +772,7 @@
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
             <button type="button" class="flat-btn primary sm" onclick="saveAndPullGistConfig()">保存并手动拉取</button>
             <button type="button" class="flat-btn sm" onclick="pullFromPrivateGist(false)">仅手动拉取 Gist</button>
-            <button type="button" class="flat-btn sm" onclick="pushBridgeToGistManual()">主机手动推送 Gist</button>
+            <button type="button" class="flat-btn sm" onclick="pushBridgeToGistManual()">拉取并推送 Gist</button>
             <button type="button" class="flat-btn danger sm" onclick="clearGistConfig()">清除 Gist 配置</button>
           </div>
         </div>
@@ -1201,6 +1210,6 @@
     </div>
   </div>
   <div class="toast-box" id="toastBox"></div>
-  <script src="app.js?v=0.0.4-r3"></script>
+  <script src="app.js?v=0.0.4-r4"></script>
 </body>
 </html>
