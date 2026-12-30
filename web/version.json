@@ -1,15 +1,15 @@
 {
-  "version": "0.0.3",
-  "versionCode": 3,
-  "title": "学情考核助手 (StuPhoto) v0.0.3 - 请销假自动同步、附件预览、多视图与极简去框设计",
-  "releaseDate": "2026-12-29",
+  "version": "0.0.4",
+  "versionCode": 4,
+  "title": "学情考核助手 (StuPhoto) v0.0.4 - 私有 Gist gzip+AES-256 加密同步、极速并发翻页与实时日志",
+  "releaseDate": "2026-12-30",
   "changelog": [
-    "新增 Tampermonkey 油猴自动更新同步插件 (v1.0.4)：直接复用主浏览器校方登录态与扩展，自动翻页同步「请假审核(全部)」与「销假审核(全部)」，支持每 6 小时自动静默同步",
-    "新增请假附件在线预览与下载（图片直接缩略图预览），支持一键打包导出单个学生完整档案 ZIP（基本信息 + 请假/销假 3-Sheet Excel + 全部附件）",
-    "请销假新增今日日期标注与时间范围筛选，支持「在校 / 宿舍 / 记录 / 日历 / 图表」5 大视图切换",
-    "新增工作电脑私人同步主机（10 分钟心跳保活 + 6 小时后台定时同步 + Tailscale 手机一键口令配对），修复 10054 断连刷屏报错",
-    "全面去框极简化改造：移除同步弹窗并迁入「设置 → 请销假同步」，统一按钮色彩层级，消除框套框与冗余小标签，代码库整体瘦身超 30%"
+    "新增「私有 GitHub Gist 端到端加密同步」：推送前自动 gzip 压缩（体积直降 85%~95%）并用 PBKDF2-SHA256 + AES-256-GCM 加密，手机 5G 免 Tailscale / 免 VPN 即可随时拉取解密",
+    "修复 GitHub Gist 单文件超 1MB 截断导致 JSON 解析报错问题（自动回退拉取 raw_url 完整文件）",
+    "同步速度大幅提升：前后端统一升级为 pageSize=2000 大分页（自动回退 500/100）+ 6 并发翻页拉取",
+    "Tampermonkey 油猴脚本升级至 v1.0.8：新增逐步与逐页实时日志面板、45s 空闲续期超时与 HTTP 404 旧版主机精确提示",
+    "新增「放行Tailscale端口4176.bat」（GBK 编码防乱码）与手机 URL 一键口令配对；设置页按同步方式清晰分块并完善 README 教程"
   ],
-  "downloadUrl": "https://github.com/Simple53/StuPhoto/releases/download/v0.0.3/StuPhoto-v0.0.3.apk",
-  "acceleratedDownloadUrl": "https://gh-proxy.com/https://github.com/Simple53/StuPhoto/releases/download/v0.0.3/StuPhoto-v0.0.3.apk"
+  "downloadUrl": "https://github.com/Simple53/StuPhoto/releases/download/v0.0.4/StuPhoto-v0.0.4.apk",
+  "acceleratedDownloadUrl": "https://gh-proxy.com/https://github.com/Simple53/StuPhoto/releases/download/v0.0.4/StuPhoto-v0.0.4.apk"
 }

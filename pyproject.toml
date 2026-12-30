@@ -1,10 +1,11 @@
 [project]
 name = "stuphoto"
-version = "0.0.3"
+version = "0.0.4"
 description = "学情考核助手 (StuPhoto) - 纯本地离线学生照片与学情信息识记系统"
 readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
+    "cryptography>=51.0.1",
     "openpyxl>=3.1.5",
     "pillow>=10.4.0",
     "pypinyin>=0.53.0",

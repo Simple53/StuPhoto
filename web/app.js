@@ -4,8 +4,8 @@
    ========================================================== */
 (function () {
   'use strict';
-  const APP_VERSION = '0.0.3';
-  const BUILD_REVISION = '0.0.3-r2';
+  const APP_VERSION = '0.0.4';
+  const BUILD_REVISION = '0.0.4-r1';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2348,6 +2348,212 @@
     localStorage.setItem(STORAGE_KEY_LEAVE_AUTH_ENC, JSON.stringify(envelope));
     leaveAuthSavedAt = savedAt;
   }
+  let gistConfig = { gistId: '', token: '', passphrase: '', autoPush: true };
+  function parseGistIdClient(raw) {
+    const s = String(raw || '').trim();
+    if (!s) return '';
+    const m = s.match(/gist\.github\.com\/(?:[^/]+\/)?([a-fA-F0-9]{16,40})/);
+    if (m) return m[1];
+    return /^[a-fA-F0-9]{16,40}$/.test(s) ? s : s;
+  }
+  async function decryptGistEnvelope(env, passphrase) {
+    if (!env || env.alg !== 'AES-256-GCM' || !env.salt || !env.iv || !env.ct) {
+      throw new Error('Gist 密文格式无效');
+    }
+    if (!window.crypto || !window.crypto.subtle) {
+      throw new Error('当前浏览器不支持 Web Crypto 解密（请使用 HTTPS 或 localhost）');
+    }
+    const iter = Number(env.iter) || 100000;
+    const baseKey = await window.crypto.subtle.importKey(
+      'raw',
+      new TextEncoder().encode(String(passphrase || '')),
+      { name: 'PBKDF2' },
+      false,
+      ['deriveKey']
+    );
+    const aesKey = await window.crypto.subtle.deriveKey(
+      { name: 'PBKDF2', salt: base64ToBytes(env.salt), iterations: iter, hash: 'SHA-256' },
+      baseKey,
+      { name: 'AES-GCM', length: 256 },
+      false,
+      ['decrypt']
+    );
+    let plainBuf;
+    try {
+      plainBuf = await window.crypto.subtle.decrypt(
+        { name: 'AES-GCM', iv: base64ToBytes(env.iv) },
+        aesKey,
+        base64ToBytes(env.ct)
+      );
+    } catch (e) {
+      throw new Error('解密失败，请确认解密口令与工作电脑端完全一致');
+    }
+    let decodedText = '';
+    if (env.enc === 'gzip') {
+      if (typeof DecompressionStream === 'undefined') {
+        throw new Error('当前浏览器版本过旧，不支持 gzip 解压');
+      }
+      const ds = new DecompressionStream('gzip');
+      const stream = new Blob([plainBuf]).stream().pipeThrough(ds);
+      decodedText = await new Response(stream).text();
+    } else {
+      decodedText = new TextDecoder().decode(plainBuf);
+    }
+    return JSON.parse(decodedText);
+  }
+  function syncGistInputsUI() {
+    const idEl = document.getElementById('gistIdInput');
+    const tokEl = document.getElementById('gistTokenInput');
+    const pwEl = document.getElementById('gistPassphraseInput');
+    const autoEl = document.getElementById('gistAutoPushChk');
+    const badge = document.getElementById('gistSyncBadge');
+    if (idEl && !idEl.value && gistConfig.gistId) idEl.value = gistConfig.gistId;
+    if (tokEl && !tokEl.value && gistConfig.token) tokEl.value = gistConfig.token;
+    if (pwEl && !pwEl.value && gistConfig.passphrase) pwEl.value = gistConfig.passphrase;
+    if (autoEl) autoEl.checked = gistConfig.autoPush !== false;
+    if (badge) {
+      const ok = Boolean(gistConfig.gistId && gistConfig.passphrase);
+      badge.textContent = ok ? '已配置' : '未配置';
+      badge.style.color = ok ? 'var(--correct)' : 'var(--text-muted)';
+    }
+  }
+  async function persistAuthBundle() {
+    await saveEncryptedLeaveAuth({
+      emapEntryUrl: leaveEmapEntryUrl,
+      gatewayToken: leaveSessionToken,
+      gist: gistConfig
+    });
+    updateLeaveCryptoStatusUI();
+  }
+  async function pushConfigToBridgeIfOnline() {
+    if (!gistConfig.gistId || !gistConfig.token || !gistConfig.passphrase) return false;
+    try {
+      await ensureLocalBridgeBootstrap();
+      const res = await bridgeFetch('/api/gist/config', {
+        method: 'POST',
+        auth: true,
+        jsonBody: gistConfig,
+        timeoutMs: 6000
+      });
+      return Boolean(res.ok);
+    } catch (e) { return false; }
+  }
+  async function saveAndPullGistConfig() {
+    const gid = parseGistIdClient(document.getElementById('gistIdInput')?.value);
+    const tok = String(document.getElementById('gistTokenInput')?.value || '').trim();
+    const pw = String(document.getElementById('gistPassphraseInput')?.value || '').trim();
+    const autoPush = Boolean(document.getElementById('gistAutoPushChk')?.checked);
+    const resEl = document.getElementById('gistSyncResult');
+    if (!gid) return showToast('请填写私有 Gist ID 或链接');
+    if (pw.length < 4) return showToast('加密口令至少需要 4 个字符');
+    gistConfig = { gistId: gid, token: tok, passphrase: pw, autoPush };
+    syncGistInputsUI();
+    try {
+      await persistAuthBundle();
+    } catch (e) {
+      if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(e.message)}</span>`;
+      return showToast(e.message, 2800);
+    }
+    const syncedHost = await pushConfigToBridgeIfOnline();
+    if (syncedHost && resEl) {
+      resEl.innerHTML = `<span style="color:var(--primary);">已加密保存配置到本机与同步主机，正在拉取 Gist...</span>`;
+    }
+    await pullFromPrivateGist(false);
+  }
+  async function pullFromPrivateGist(isSilent = false) {
+    const resEl = document.getElementById('gistSyncResult');
+    const gid = parseGistIdClient(gistConfig.gistId || document.getElementById('gistIdInput')?.value);
+    const tok = String(gistConfig.token || document.getElementById('gistTokenInput')?.value || '').trim();
+    const pw = String(gistConfig.passphrase || document.getElementById('gistPassphraseInput')?.value || '').trim();
+    if (!gid || !pw) {
+      if (!isSilent) showToast('请先填写 Gist ID 与解密口令');
+      return false;
+    }
+    if (resEl && !isSilent) resEl.innerHTML = `<span style="color:var(--primary);">正在从私有 GitHub Gist 拉取并解密...</span>`;
+    try {
+      const headers = { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+      if (tok) headers['Authorization'] = `Bearer ${tok}`;
+      const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers, cache: 'no-store' });
+      if (!resp.ok) throw new Error(`GitHub API HTTP ${resp.status}（私有 Gist 需填写含 gist 权限的 Token）`);
+      const data = await resp.json();
+      const files = data?.files || {};
+      const target = files['stuphoto_leaves.enc.json'] || Object.values(files).find(f => f && (f.content || f.raw_url));
+      if (!target) throw new Error('Gist 中尚未推送加密数据（请先在工作电脑点「主机手动推送 Gist」）');
+      let rawContent = target.content || '';
+      // GitHub Gist API 超过 ~1MB 会截断 file.content（truncated: true），此时自动拉取完整 raw_url
+      if ((target.truncated || !rawContent) && target.raw_url) {
+        const rawResp = await fetch(target.raw_url, { cache: 'no-store' });
+        if (!rawResp.ok) throw new Error(`拉取完整 Gist 文件失败 (HTTP ${rawResp.status})`);
+        rawContent = await rawResp.text();
+      }
+      let env;
+      try {
+        env = JSON.parse(rawContent);
+      } catch (e) {
+        if (target.raw_url) {
+          const rawResp = await fetch(target.raw_url, { cache: 'no-store' });
+          if (!rawResp.ok) throw new Error(`拉取完整 Gist 文件失败 (HTTP ${rawResp.status})`);
+          env = JSON.parse(await rawResp.text());
+        } else {
+          throw e;
+        }
+      }
+      const plain = await decryptGistEnvelope(env, pw);
+      const rows = Array.isArray(plain.records) ? plain.records : [];
+      const stats = await mergeLeaveRecords(rows, true);
+      setLastAutoLeaveSyncAt(Date.now());
+      leaveLastSyncText = `Gist同步 ${(plain.pushedAt || env.updatedAt || '').slice(11, 16) || new Date().toLocaleTimeString().slice(0, 5)}`;
+      const msg = `Gist 拉取并解密成功：共 ${stats.total} 条记录（更新于 ${env.updatedAt || '未知'}）`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">${escapeHtml(msg)}</span>`;
+      if (!isSilent) showToast(`已从私有 Gist 同步 ${rows.length} 条记录`, 2800);
+      renderLeavePane();
+      renderHomePane();
+      return true;
+    } catch (err) {
+      const msg = `Gist 拉取失败：${err.message || '网络不可达'}`;
+      if (resEl && !isSilent) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(msg)}</span>`;
+      if (!isSilent) showToast(msg, 3200);
+      return false;
+    }
+  }
+  async function pushBridgeToGistManual() {
+    const resEl = document.getElementById('gistSyncResult');
+    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在通知工作电脑加密推送到私有 Gist...</span>`;
+    try {
+      await ensureLocalBridgeBootstrap();
+      const gid = parseGistIdClient(document.getElementById('gistIdInput')?.value || gistConfig.gistId);
+      const tok = String(document.getElementById('gistTokenInput')?.value || gistConfig.token || '').trim();
+      const pw = String(document.getElementById('gistPassphraseInput')?.value || gistConfig.passphrase || '').trim();
+      const autoPush = Boolean(document.getElementById('gistAutoPushChk')?.checked);
+      if (gid && tok && pw.length >= 4) {
+        gistConfig = { gistId: gid, token: tok, passphrase: pw, autoPush };
+        await persistAuthBundle().catch(() => {});
+        await bridgeFetch('/api/gist/config', { method: 'POST', auth: true, jsonBody: gistConfig, timeoutMs: 6000 });
+      }
+      const r = await bridgeFetch('/api/gist/push', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 25000 });
+      if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
+      const msg = `主机已加密推送 ${r.data?.lastPushCount ?? 0} 条记录到私有 Gist（${r.data?.lastPushedAt || '刚刚'}）`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">${escapeHtml(msg)}</span>`;
+      showToast('已推送到私有 Gist', 2600);
+    } catch (err) {
+      const msg = `推送失败：${err.message || '请确认工作电脑同步主机已启动并填写 Gist Token'}`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(msg)}</span>`;
+      showToast(msg, 3200);
+    }
+  }
+  async function clearGistConfig() {
+    gistConfig = { gistId: '', token: '', passphrase: '', autoPush: true };
+    ['gistIdInput', 'gistTokenInput', 'gistPassphraseInput'].forEach(id => { const el = document.getElementById(id); if (el) el.value = ''; });
+    const resEl = document.getElementById('gistSyncResult');
+    if (resEl) resEl.textContent = '已清除 Gist 配置';
+    syncGistInputsUI();
+    try { await persistAuthBundle(); } catch (e) {}
+    try {
+      await ensureLocalBridgeBootstrap();
+      await bridgeFetch('/api/gist/clear', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 4000 });
+    } catch (e) {}
+    showToast('已清除私有 Gist 同步配置');
+  }
   async function loadEncryptedLeaveAuth() {
     try {
       const raw = localStorage.getItem(STORAGE_KEY_LEAVE_AUTH_ENC);
@@ -2365,6 +2571,14 @@
       leaveAuthSavedAt = env.savedAt || '已保存';
       if (obj.emapEntryUrl) leaveEmapEntryUrl = obj.emapEntryUrl;
       if (obj.gatewayToken) leaveSessionToken = obj.gatewayToken;
+      if (obj.gist && typeof obj.gist === 'object') {
+        gistConfig = {
+          gistId: String(obj.gist.gistId || ''),
+          token: String(obj.gist.token || ''),
+          passphrase: String(obj.gist.passphrase || ''),
+          autoPush: obj.gist.autoPush !== false
+        };
+      }
       return obj;
     } catch (e) { return null; }
   }
@@ -2466,19 +2680,30 @@
       }, timeoutMs);
     });
   }
-  function requestPluginAction(type, payload = {}, timeoutMs = 25000) {
+  function appendLeaveSyncLog(msg, reset = false) {
+    const box = document.getElementById('leaveSyncLogBox');
+    if (!box) return;
+    if (reset) box.textContent = '';
+    box.style.display = 'block';
+    const t = new Date();
+    const ts = `${String(t.getHours()).padStart(2, '0')}:${String(t.getMinutes()).padStart(2, '0')}:${String(t.getSeconds()).padStart(2, '0')}`;
+    box.textContent += `[${ts}] ${msg}\n`;
+    box.scrollTop = box.scrollHeight;
+  }
+  function requestPluginAction(type, payload = {}, idleTimeoutMs = 45000) {
     return new Promise((resolve, reject) => {
       const requestId = `tm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-      const timer = setTimeout(() => {
+      const makeTimer = () => setTimeout(() => {
         tmPendingRequests.delete(requestId);
-        reject(new Error('油猴插件响应超时，请检查校园网连接'));
-      }, timeoutMs);
-      tmPendingRequests.set(requestId, { resolve, reject, timer });
+        reject(new Error(`油猴插件超过 ${Math.round(idleTimeoutMs / 1000)}s 无响应（请检查校园网、油猴脚本是否已更新至 v1.0.8，或在设置页改用「方式三：私有 Gist 拉取」）`));
+      }, idleTimeoutMs);
+      const entry = { resolve, reject, timer: makeTimer(), resetTimer: () => { clearTimeout(entry.timer); entry.timer = makeTimer(); } };
+      tmPendingRequests.set(requestId, entry);
       window.postMessage({ type, requestId, ...payload }, '*');
     });
   }
-  function requestLeavesFromPlugin(studentIds, days = 90, timeoutMs = 90000) {
-    return requestPluginAction('STUPHOTO_SYNC_REQUEST', { studentIds, days }, timeoutMs);
+  function requestLeavesFromPlugin(studentIds, days = 90, idleTimeoutMs = 45000) {
+    return requestPluginAction('STUPHOTO_SYNC_REQUEST', { studentIds, days }, idleTimeoutMs);
   }
   window.addEventListener('message', (ev) => {
     if (ev.source !== window || !ev.data || typeof ev.data !== 'object') return;
@@ -2488,6 +2713,17 @@
       tmPluginVersion = String(ev.data.version || '1.0.0');
       updateLeaveAutoScheduleUI();
       if (firstReady) { setTimeout(() => maybeRunScheduledLeaveSync(), 600); }
+      return;
+    }
+    if (ev.data.type === 'STUPHOTO_SYNC_PROGRESS') {
+      const req = tmPendingRequests.get(ev.data.requestId);
+      if (req && typeof req.resetTimer === 'function') req.resetTimer();
+      const msg = String(ev.data.message || '');
+      if (msg) {
+        appendLeaveSyncLog(msg);
+        const resEl = document.getElementById('leaveGwTestResult');
+        if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">${escapeHtml(msg)}</span>`;
+      }
       return;
     }
     if (ev.data.type === 'STUPHOTO_SYNC_RESPONSE') {
@@ -2509,8 +2745,9 @@
     if (btnTop) { btnTop.disabled = true; btnTop.textContent = '同步中...'; }
     if (btnModal) { btnModal.disabled = true; btnModal.textContent = '正在拉取...'; }
     if (resEl && !isSilent) {
-      resEl.innerHTML = `<span style="color:var(--primary);">正在通过油猴插件并发拉取校方请假审核、销假审核与查询统计...</span>`;
+      resEl.innerHTML = `<span style="color:var(--primary);">正在通过油猴插件 (v${escapeHtml(tmPluginVersion || '?')}) 并发拉取...</span>`;
     }
+    if (!isSilent) appendLeaveSyncLog(`发起油猴插件同步 (插件版本 v${tmPluginVersion || '未知'})...`, true);
     try {
       const studentIds = allStudents.map(s => String(s.studentId || '').trim()).filter(Boolean);
       const { records, meta } = await requestLeavesFromPlugin(studentIds, 90);
@@ -2532,7 +2769,7 @@
       if (err && err.code === 'LOGIN_REQUIRED') {
         pendingRetryAfterLogin = true;
         if (!isSilent) {
-          openLeaveConnectModal();
+          openLeaveSyncSettings();
           if (resEl) {
             resEl.innerHTML = `<span style="color:var(--warn);font-weight:700;">校方登录已过期或尚未登录。</span>请点上方 <strong>「打开校方登录页 ↗」</strong> 完成登录，切回本页即自动拉取！`;
           }
@@ -2718,6 +2955,7 @@
     const cryptoBox = document.getElementById('leaveCryptoStatusBox');
     updateLeaveAutoScheduleUI();
     updateHostTokenRowVisibility();
+    syncGistInputsUI();
     if (el) el.innerHTML = `<span style="color:var(--text-muted);">正在检测私人同步主机与油猴插件...</span>`;
     try {
       const h = await bridgeFetch('/health', { timeoutMs: 2500 });
@@ -2839,7 +3077,7 @@
         timeoutMs: 120000
       });
       if (r.status === 401 && r.data?.code === 'LOGIN_REQUIRED') {
-        if (silentOpenOnError) openLeaveConnectModal();
+        if (silentOpenOnError) openLeaveSyncSettings();
         await refreshLeaveBridgeStatus();
         if (resEl) resEl.innerHTML = `<span style="color:var(--warn);font-weight:700;">工作电脑校方登录已过期，请点「工作电脑打开登录 ↗」续期。</span>`;
         showToast('校方会话已过期，请在工作电脑重新登录', 3000);
@@ -2884,9 +3122,14 @@
         return;
       }
     } catch (e) {}
+    // 3. 若配置了私有 GitHub Gist 加密同步，自动/手动拉取并本地解密
+    if (gistConfig && gistConfig.gistId && gistConfig.passphrase) {
+      await pullFromPrivateGist(isSilent);
+      return;
+    }
     if (!isSilent) {
       openLeaveSyncSettings();
-      showToast('请先安装油猴脚本或启动工作电脑同步主机', 3200);
+      showToast('请先安装油猴脚本、启动同步主机或配置私有 Gist 同步', 3200);
     }
   }
   async function clearEncryptedLeaveCredentials() {
@@ -2965,7 +3208,6 @@
       if (!incoming.length) throw new Error('文件中未找到有效的请销假记录');
       const stats = await mergeLeaveRecords(incoming);
       leaveLastSyncText = `已导入 ${new Date().toLocaleTimeString().slice(0, 5)}`;
-      closeModal('leaveConnectModal');
       showToast(`导入成功：新增 ${stats.added} 条，更新 ${stats.updated} 条`);
       renderLeavePane();
       renderHomePane();
@@ -3051,7 +3293,6 @@
     if (!confirm(`确定清空全部 ${leaveRecords.length} 条请销假记录吗？`)) return;
     leaveRecords = [];
     await saveLeaveRecordsToIdb();
-    closeModal('leaveConnectModal');
     showToast('已清空请销假记录');
     renderLeavePane();
     renderHomePane();
@@ -4129,7 +4370,7 @@
     setReviewBatchSize, setCustomBatchSize, startWrongOrFavDirect, startWrongOrFavByMajor, setExamCount, startMockExam,
     reviewExamWrongs, switchLeaveSubView, selectLeaveCalendarDay, openLeaveRecordDetail, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
     setLeaveFilter, openLeaveSyncSettings, openLeaveConnectModal, triggerAutoLeaveSync,
-    refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, changeLeaveAutoSyncHours, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
+    refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, saveAndPullGistConfig, pullFromPrivateGist, pushBridgeToGistManual, clearGistConfig, changeLeaveAutoSyncHours, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
     clearEncryptedLeaveCredentials, handleImportLeaveFile, openAddLeaveModal, submitManualLeave,
     advanceLeaveRecord, quickCloseLeave, deleteLeaveRecord, exportLeaveRecordsJson, clearAllLeaveRecords, changeCalendarMonth,
     resetCalendarToThisMonth, selectCalendarDate, switchSettingsSubTab, openSettingsSection, closeSettingsDetail, toggleAutoCheckUpdate,

@@ -11,6 +11,7 @@ import base64
 import concurrent.futures
 import ctypes
 import ctypes.wintypes
+import gzip
 import http.server
 import io
 import json
@@ -47,6 +48,9 @@ PROFILE_DIR = DATA_DIR / "browser_profile"
 SESSION_FILE = DATA_DIR / "emap_session.dpapi.json"
 CACHE_FILE = DATA_DIR / "leaves_cache.dpapi.json"
 TOKEN_FILE = DATA_DIR / "host_token.dpapi.json"
+GIST_CONFIG_FILE = DATA_DIR / "gist_config.dpapi.json"
+GIST_FILENAME = "stuphoto_leaves.enc.json"
+GIST_KDF_ITER = 100000
 SESSION_TTL = 7 * 86400
 CACHE_TTL = 7 * 86400
 ALLOWED_ORIGINS = [
@@ -110,6 +114,41 @@ def purge_stale_temp_profiles() -> int:
         except Exception:
             pass
     return removed
+def parse_gist_id(raw: str) -> str:
+    s = str(raw or "").strip()
+    if not s:
+        return ""
+    m = re.search(r"gist\.github\.com/(?:[^/]+/)?([a-fA-F0-9]{16,40})", s)
+    if m:
+        return m.group(1)
+    m2 = re.fullmatch(r"[a-fA-F0-9]{16,40}", s)
+    return m2.group(0) if m2 else s
+def encrypt_gist_envelope(payload_obj: dict[str, Any], passphrase: str) -> dict[str, Any]:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    pw = str(passphrase or "").encode("utf-8")
+    if len(pw) < 4:
+        raise ValueError("加密口令至少需要 4 个字符")
+    salt = secrets.token_bytes(16)
+    iv = secrets.token_bytes(12)
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=salt, iterations=GIST_KDF_ITER)
+    key = kdf.derive(pw)
+    plain = json.dumps(payload_obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    compressed = gzip.compress(plain, compresslevel=6)
+    ct = AESGCM(key).encrypt(iv, compressed, None)
+    return {
+        "v": 2,
+        "enc": "gzip",
+        "alg": "AES-256-GCM",
+        "kdf": "PBKDF2-SHA256",
+        "iter": GIST_KDF_ITER,
+        "salt": base64.b64encode(salt).decode("ascii"),
+        "iv": base64.b64encode(iv).decode("ascii"),
+        "ct": base64.b64encode(ct).decode("ascii"),
+        "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "count": len(payload_obj.get("records") or []),
+    }
 def load_or_create_host_token(cli_token: str) -> str:
     if cli_token:
         return cli_token
@@ -269,6 +308,10 @@ class SyncHostEngine:
         self.cached_meta: dict[str, Any] = {}
         self.last_sync_ts: float = 0.0
         self.saved_student_ids: list[str] = []
+        self.gist_config: dict[str, Any] = {}
+        self.gist_last_pushed_at: str = ""
+        self.gist_last_push_error: str = ""
+        self.gist_last_push_count: int = 0
         self._load_persisted()
     def _load_persisted(self) -> None:
         s = load_encrypted_json(SESSION_FILE)
@@ -286,6 +329,100 @@ class SyncHostEngine:
                 self.saved_student_ids = [str(x) for x in c["studentIds"] if x]
         elif CACHE_FILE.is_file():
             CACHE_FILE.unlink(missing_ok=True)
+        g = load_encrypted_json(GIST_CONFIG_FILE)
+        if isinstance(g, dict) and g.get("gistId"):
+            self.gist_config = g
+            self.gist_last_pushed_at = str(g.get("lastPushedAt") or "")
+            self.gist_last_push_count = int(g.get("lastPushCount") or 0)
+    def save_gist_config(self, gist_id: str, token: str, passphrase: str, auto_push: bool = True) -> dict[str, Any]:
+        gid = parse_gist_id(gist_id)
+        if not gid:
+            raise ValueError("Gist ID 或链接无效")
+        tok = str(token or self.gist_config.get("token") or "").strip()
+        pw = str(passphrase or self.gist_config.get("passphrase") or "").strip()
+        if not tok:
+            raise ValueError("请填写具有 gist 权限的 GitHub Token")
+        if len(pw) < 4:
+            raise ValueError("加密口令至少需要 4 个字符")
+        self.gist_config = {
+            "gistId": gid,
+            "token": tok,
+            "passphrase": pw,
+            "autoPush": bool(auto_push),
+            "lastPushedAt": self.gist_last_pushed_at,
+            "lastPushCount": self.gist_last_push_count,
+        }
+        save_encrypted_json(GIST_CONFIG_FILE, self.gist_config)
+        return self.gist_status()
+    def clear_gist_config(self) -> dict[str, Any]:
+        self.gist_config = {}
+        self.gist_last_pushed_at = ""
+        self.gist_last_push_error = ""
+        self.gist_last_push_count = 0
+        GIST_CONFIG_FILE.unlink(missing_ok=True)
+        return self.gist_status()
+    def gist_status(self) -> dict[str, Any]:
+        return {
+            "configured": bool(self.gist_config.get("gistId") and self.gist_config.get("token") and self.gist_config.get("passphrase")),
+            "gistId": str(self.gist_config.get("gistId") or ""),
+            "autoPush": bool(self.gist_config.get("autoPush", True)),
+            "lastPushedAt": self.gist_last_pushed_at,
+            "lastPushError": self.gist_last_push_error,
+            "lastPushCount": self.gist_last_push_count,
+        }
+    def push_to_gist(self) -> dict[str, Any]:
+        cfg = self.gist_config
+        gid = str(cfg.get("gistId") or "").strip()
+        tok = str(cfg.get("token") or "").strip()
+        pw = str(cfg.get("passphrase") or "").strip()
+        if not (gid and tok and pw):
+            raise ValueError("尚未配置完整的私有 GitHub Gist（Gist ID / Token / 加密口令）")
+        payload = {
+            "records": self.cached_records,
+            "meta": self.cached_meta,
+            "pushedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        env = encrypt_gist_envelope(payload, pw)
+        body = json.dumps({"files": {GIST_FILENAME: {"content": json.dumps(env, ensure_ascii=False)}}}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"https://api.github.com/gists/{gid}",
+            data=body,
+            method="PATCH",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "Authorization": f"Bearer {tok}",
+                "Content-Type": "application/json",
+                "User-Agent": "StuPhoto-SyncHost",
+                "X-GitHub-Api-Version": "2022-11-28",
+            },
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=20.0) as resp:
+                resp.read()
+        except urllib.error.HTTPError as e:
+            err_msg = f"GitHub API HTTP {e.code}"
+            self.gist_last_push_error = err_msg
+            raise RuntimeError(err_msg) from e
+        except Exception as e:
+            self.gist_last_push_error = str(e)
+            raise
+        self.gist_last_pushed_at = env["updatedAt"]
+        self.gist_last_push_count = env["count"]
+        self.gist_last_push_error = ""
+        self.gist_config["lastPushedAt"] = self.gist_last_pushed_at
+        self.gist_config["lastPushCount"] = self.gist_last_push_count
+        try:
+            save_encrypted_json(GIST_CONFIG_FILE, self.gist_config)
+        except Exception:
+            pass
+        print(f"[SyncHost] 已加密推送到私有 Gist ({gid[:8]}...): {env['count']} 条")
+        return {"ok": True, **self.gist_status()}
+    def _maybe_auto_push_gist(self) -> None:
+        if self.gist_config.get("autoPush") and self.gist_status()["configured"]:
+            try:
+                self.push_to_gist()
+            except Exception as e:
+                print(f"[SyncHost] 自动推送 Gist 失败: {e}", file=sys.stderr)
     def _save_session(self) -> None:
         if self.cookies and self.remember:
             try:
@@ -494,7 +631,8 @@ class SyncHostEngine:
             except Exception:
                 pass
         print(f"[SyncHost] 已接收主浏览器油猴插件推送：{len(records)} 条记录")
-        return {"ok": True, "count": len(records), "loggedIn": self.logged_in}
+        self._maybe_auto_push_gist()
+        return {"ok": True, "count": len(records), "loggedIn": self.logged_in, "gist": self.gist_status()}
 
     def purge_cache(self) -> dict[str, Any]:
         with self.sync_lock:
@@ -502,20 +640,38 @@ class SyncHostEngine:
             CACHE_FILE.unlink(missing_ok=True)
             cleaned_dirs = purge_stale_temp_profiles()
         return {"ok": True, "cleanedTempDirs": cleaned_dirs, "message": "已清除同步缓存与过期临时目录"}
-    def _fetch_pages(self, path: str, params: dict[str, Any], key: str, max_pages: int = 5) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for p in range(1, max_pages + 1):
-            res = self.post_emap(path, {**params, "pageSize": "100", "pageNumber": str(p)})
+    def _fetch_pages(self, path: str, params: dict[str, Any], key: str, max_pages: int = 25, page_size: int = 2000) -> list[dict[str, Any]]:
+        for ps in (page_size, 500, 100):
+            if ps > page_size:
+                continue
+            out: list[dict[str, Any]] = []
+            try:
+                res = self.post_emap(path, {**params, "pageSize": str(ps), "pageNumber": "1"})
+            except PermissionError:
+                raise
+            except Exception:
+                continue
             if str(res.get("code")) != "0":
-                break
+                continue
             blk = res.get("datas", {}).get(key) or {}
             rows = blk.get("rows") or []
-            if not rows:
-                break
+            total = int(blk.get("totalSize") or len(rows))
+            if not rows and total > 0:
+                continue
             out.extend(rows)
-            if len(out) >= int(blk.get("totalSize") or len(out)) or len(rows) < 100:
-                break
-        return out
+            if len(out) >= total or len(rows) < ps:
+                return out
+            eff_ps = len(rows) or ps
+            total_pages = min(max_pages, max(1, (total + eff_ps - 1) // eff_ps))
+            if total_pages > 1:
+                def _one(pg: int) -> list[dict[str, Any]]:
+                    r = self.post_emap(path, {**params, "pageSize": str(ps), "pageNumber": str(pg)})
+                    return (r.get("datas", {}).get(key) or {}).get("rows") or [] if str(r.get("code")) == "0" else []
+                with concurrent.futures.ThreadPoolExecutor(max_workers=6) as ex:
+                    for rows_p in ex.map(_one, range(2, total_pages + 1)):
+                        out.extend(rows_p)
+            return out
+        return []
     def sync_leaves(self, student_ids: list[str] | None = None, days: int = 90, force: bool = False) -> dict[str, Any]:
         clean_ids = sorted({str(s).strip() for s in (student_ids or []) if str(s).strip()})
         if clean_ids:
@@ -535,8 +691,11 @@ class SyncHostEngine:
                 return self._fetch_pages("/qljfw/sys/emapflow/*default/index/queryUserTasks.do", {"taskType": "ALL_TASK", "appName": EMAP_APP, "module": "modules", "page": "review", "action": "getReviewData", "*order": "-CREATED_AT"}, "queryUserTasks", 25)
             def _ret() -> list[dict[str, Any]]:
                 return self._fetch_pages("/qljfw/sys/emapflow/*default/index/queryUserTasks.do", {"taskType": "ALL_TASK", "nodeId": "usertask1,usertask2,usertask3,usertask4", "appName": EMAP_APP, "module": "modules", "page": "reviewxj", "action": "getCancelReviewData", "*order": "-CREATED_AT"}, "queryUserTasks", 25)
-            rev_rows = _rev()
-            ret_rows = _ret()
+            with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+                f_rev = pool.submit(_rev)
+                f_ret = pool.submit(_ret)
+                rev_rows = f_rev.result()
+                ret_rows = f_ret.result()
             merged: dict[str, dict[str, Any]] = {}
             for rows, route in ((rev_rows, "#/review"), (ret_rows, "#/reviewxj")):
                 for r in rows:
@@ -559,6 +718,7 @@ class SyncHostEngine:
             }
             self._save_cache()
             print(f"[SyncHost] 全量翻页同步完成 ({cost}s): 请假审核(全部)={len(rev_rows)} 销假审核(全部)={len(ret_rows)} 合并={len(records)}")
+            self._maybe_auto_push_gist()
             return {"records": records, "meta": self.cached_meta}
 
     def list_attachments(self, tokens: list[str]) -> list[dict[str, Any]]:
@@ -706,6 +866,7 @@ class SyncHostEngine:
             "lastSyncedAt": self.cached_meta.get("syncedAt", ""),
             "nextSyncInMin": next_sync_min,
             "entryUrl": self.entry_url,
+            "gist": self.gist_status(),
         }
     def start_background_daemons(self) -> None:
         def _hb_loop() -> None:
@@ -804,6 +965,10 @@ def make_handler(engine: SyncHostEngine, host_token: str, port: int):
             qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
             if path == "/health":
                 return self._json(engine.status_dict(port))
+            if path == "/api/gist/status":
+                if not self._auth_ok():
+                    return self._json({"error": "访问口令无效"}, 401)
+                return self._json(engine.gist_status())
             if path == "/bootstrap":
                 if not is_loopback_client(self.client_address[0]):
                     return self._json({"error": "跨设备访问请输入专属访问口令", "requireToken": True}, 403)
@@ -869,6 +1034,12 @@ def make_handler(engine: SyncHostEngine, host_token: str, port: int):
                     return self._json({"ok": True, "message": "已清除校方会话"})
                 if path == "/cache/purge":
                     return self._json(engine.purge_cache())
+                if path == "/api/gist/config":
+                    return self._json(engine.save_gist_config(str(body.get("gistId") or ""), str(body.get("token") or ""), str(body.get("passphrase") or ""), bool(body.get("autoPush", True))))
+                if path == "/api/gist/push":
+                    return self._json(engine.push_to_gist())
+                if path == "/api/gist/clear":
+                    return self._json(engine.clear_gist_config())
                 if path in ("/leaves/sync", "/api/leaves/sync"):
                     sids = body.get("studentIds") if isinstance(body.get("studentIds"), list) else None
                     return self._json(engine.sync_leaves(student_ids=sids, days=int(body.get("days") or 90), force=bool(body.get("force", True))))

@@ -582,7 +582,7 @@
     <div class="view-content-pane" id="paneSettings">
       <div class="pane-section-header">
         <div class="pane-section-title">设置与数据管理</div>
-        <span style="font-size:12px;color:var(--text-muted);" id="settingsTopVersionTag">v0.0.2</span>
+        <span style="font-size:12px;color:var(--text-muted);" id="settingsTopVersionTag">v0.0.4</span>
       </div>
       <div class="settings-shell">
         <div class="settings-menu-list" id="settingsSubnav">
@@ -672,11 +672,11 @@
         </div>
         <div class="flat-card" data-settings-group="leaveSync">
           <div class="card-title-row">
-            <div class="card-title">请销假自动同步</div>
+            <div class="card-title">同步状态与自动策略</div>
             <button type="button" class="flat-btn sm" onclick="refreshLeaveBridgeStatus()">刷新状态</button>
           </div>
-          <div id="leaveBridgeStatusBox" style="margin-top:10px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;color:var(--text-sub);">
-            <div id="leaveBridgeStatusText">正在检测私人同步主机与油猴插件...</div>
+          <div id="leaveBridgeStatusBox" style="margin-top:8px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;color:var(--text-sub);">
+            <div id="leaveBridgeStatusText">正在检测同步状态...</div>
             <div id="leaveAutoScheduleRow" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border);padding-top:10px;">
               <span id="leaveAutoScheduleText">每 10 分钟心跳保活 · 每 6 小时自动同步</span>
               <select id="leaveAutoSyncHoursSel" class="flat-select" style="width:auto;padding:4px 8px;font-size:12px;" onchange="changeLeaveAutoSyncHours(this.value)">
@@ -692,28 +692,65 @@
               <span id="leaveCryptoStatusText">本机未保存加密会话</span>
               <button type="button" class="flat-btn danger sm" id="btnClearEncryptedLeaveAuth" style="display:none;" onclick="clearEncryptedLeaveCredentials()">清除会话</button>
             </div>
-            <div id="leaveHostTokenRow" style="display:none;flex-direction:column;gap:8px;border-top:1px solid var(--border);padding-top:10px;">
-              <div style="font-size:12px;font-weight:600;color:var(--text-main);">同步主机访问口令（手机跨设备访问需填写一次，AES-GCM 加密保存）</div>
-              <div style="display:flex;gap:8px;">
-                <input id="leaveHostTokenInput" type="password" class="leave-input" style="flex:1;" placeholder="粘贴工作电脑窗口显示的专属口令">
-                <button type="button" class="flat-btn primary sm" style="flex-shrink:0;" onclick="saveHostAccessToken()">保存并同步</button>
-              </div>
-            </div>
           </div>
           <div id="leaveGwTestResult" style="margin-top:8px;font-size:12px;color:var(--text-sub);line-height:1.6;"></div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:12px;padding-top:12px;border-top:1px solid var(--border);">
-            <button class="flat-btn primary sm" id="btnBridgeSyncAll" onclick="triggerAutoLeaveSync(false, true)">立即强制同步</button>
-            <button class="flat-btn sm" onclick="openSchoolLoginNoReferer()">新标签页打开校方登录</button>
-            <a class="flat-btn sm" href="./stuphoto-leave-sync.user.js" target="_blank" rel="noopener">安装/更新油猴脚本</a>
+          <pre id="leaveSyncLogBox" style="display:none;margin:8px 0 0;padding:8px 10px;max-height:160px;overflow-y:auto;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:11px;line-height:1.45;color:var(--text-sub);white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;"></pre>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+            <button class="flat-btn primary sm" id="btnBridgeSyncAll" onclick="triggerAutoLeaveSync(false, true)">立即手动同步</button>
             <button class="flat-btn sm" onclick="purgeAllExpiredCaches()">清除过期缓存</button>
           </div>
           <input id="leaveEmapEntryUrl" type="hidden">
         </div>
         <div class="flat-card" data-settings-group="leaveSync">
           <div class="card-title-row">
-            <div class="card-title">请假记录导入与维护</div>
+            <div class="card-title">方式一：油猴插件（电脑主浏览器）</div>
           </div>
-          <div class="card-desc">仅同步您当前学生库内学生及名下待办审核记录；支持离线导入 CSV/JSON 或导出备份。</div>
+          <div class="card-desc">直接复用主浏览器校方登录态，单次大分页拉取全量请假/销假记录并支持在线预览附件，无需打开黑框。</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+            <a class="flat-btn sm" href="./stuphoto-leave-sync.user.js" target="_blank" rel="noopener">安装 / 更新脚本 (v1.0.8)</a>
+            <button class="flat-btn sm" onclick="openSchoolLoginNoReferer()">新标签页打开校方页</button>
+          </div>
+        </div>
+        <div class="flat-card" data-settings-group="leaveSync">
+          <div class="card-title-row">
+            <div class="card-title">方式二：工作电脑主机（Tailscale / 局域网）</div>
+          </div>
+          <div class="card-desc">在工作电脑运行「启动请销假自动同步.bat」，手机通过 Tailscale 链接直连，支持附件预览与 ZIP 打包导出。</div>
+          <div id="leaveHostTokenRow" style="display:none;flex-direction:column;gap:8px;margin-top:10px;">
+            <div style="display:flex;gap:8px;">
+              <input id="leaveHostTokenInput" type="password" class="leave-input" style="flex:1;" placeholder="粘贴工作电脑窗口显示的专属口令">
+              <button type="button" class="flat-btn primary sm" style="flex-shrink:0;" onclick="saveHostAccessToken()">保存并同步</button>
+            </div>
+          </div>
+        </div>
+        <div class="flat-card" data-settings-group="leaveSync">
+          <div class="card-title-row">
+            <div class="card-title">方式三：私有 GitHub Gist 加密同步</div>
+            <span id="gistSyncBadge" style="font-size:11.5px;color:var(--text-muted);">未配置</span>
+          </div>
+          <div class="card-desc">工作电脑将记录用 AES-256-GCM 加密后推送到您的私有 Gist，手机 5G 无需 Tailscale 或 VPN 即可随时手动/自动拉取解密。</div>
+          <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
+            <input id="gistIdInput" class="leave-input" placeholder="私有 Gist ID 或完整链接">
+            <input id="gistTokenInput" type="password" class="leave-input" placeholder="GitHub Token（仅需勾选 gist 权限）">
+            <input id="gistPassphraseInput" type="password" class="leave-input" placeholder="端到端加密口令（至少 4 位，两端须一致）">
+            <label class="toggle-row" style="border-top:none;padding:2px 0;">
+              <span>工作电脑同步后自动加密推送到 Gist</span>
+              <input type="checkbox" id="gistAutoPushChk" checked>
+            </label>
+          </div>
+          <div id="gistSyncResult" style="margin-top:6px;font-size:12px;color:var(--text-sub);line-height:1.5;"></div>
+          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
+            <button type="button" class="flat-btn primary sm" onclick="saveAndPullGistConfig()">保存并手动拉取</button>
+            <button type="button" class="flat-btn sm" onclick="pullFromPrivateGist(false)">仅手动拉取 Gist</button>
+            <button type="button" class="flat-btn sm" onclick="pushBridgeToGistManual()">主机手动推送 Gist</button>
+            <button type="button" class="flat-btn danger sm" onclick="clearGistConfig()">清除 Gist 配置</button>
+          </div>
+        </div>
+        <div class="flat-card" data-settings-group="leaveSync">
+          <div class="card-title-row">
+            <div class="card-title">方式四：离线导入与维护</div>
+          </div>
+          <div class="card-desc">仅维护本地请销假记录；支持离线导入 CSV / JSON 或导出备份。</div>
           <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;">
             <label class="flat-btn sm" style="cursor:pointer;">
               <span>导入文件</span>
@@ -760,7 +797,7 @@
               <svg class="svg-icon" viewBox="0 0 24 24" style="width:16px;height:16px;color:var(--primary);"><use href="#icon-refresh"/></svg>
               <span>版本与客户端更新</span>
             </div>
-            <span style="font-size:12px;font-weight:800;color:var(--primary);" id="appCurrentVersionBadge">v0.0.2</span>
+            <span style="font-size:12px;font-weight:800;color:var(--primary);" id="appCurrentVersionBadge">v0.0.4</span>
           </div>
           <div id="appRuntimeEnvText" class="card-desc" style="margin-bottom:8px;">当前环境：检测中...</div>
           <label class="toggle-row" style="margin-bottom:10px;">
@@ -1143,6 +1180,6 @@
     </div>
   </div>
   <div class="toast-box" id="toastBox"></div>
-  <script src="app.js?v=0.0.3-r2"></script>
+  <script src="app.js?v=0.0.4"></script>
 </body>
 </html>

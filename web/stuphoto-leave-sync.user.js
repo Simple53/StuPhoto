@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学情考核助手 (StuPhoto) - 请销假自动同步插件
 // @namespace    https://github.com/Simple53/StuPhoto
-// @version      1.0.5
+// @version      1.0.8
 // @description  绕过浏览器跨域限制，直接复用当前主浏览器校方登录态与扩展，自动翻页拉取请假审核与销假审核全部记录并同步至工作电脑主机（支持 GitHub 自动更新）。
 // @author       Simple53
 // @match        https://simple53.github.io/StuPhoto/*
@@ -151,23 +151,56 @@
       });
     });
   }
-  async function fetchPaginated(path, baseParams, dataKey, maxPages = 5, pageSize = 100) {
-    const allRows = [];
-    for (let pageNum = 1; pageNum <= maxPages; pageNum++) {
-      const json = await postEmapForm(path, {
-        ...baseParams,
-        pageSize: String(pageSize),
-        pageNumber: String(pageNum)
+  async function fetchPaginated(label, path, baseParams, dataKey, maxPages = 25, pageSize = 2000, onLog = null) {
+    const emit = (msg) => { try { if (onLog) onLog(msg); } catch (e) {} };
+    const candidates = [pageSize, 500, 100].filter((v, i, a) => v <= pageSize && a.indexOf(v) === i);
+    for (const ps of candidates) {
+      let firstJson;
+      const t1 = Date.now();
+      emit(`[${label}] 请求第 1 页 (pageSize=${ps})...`);
+      try {
+        firstJson = await postEmapForm(path, { ...baseParams, pageSize: String(ps), pageNumber: '1' });
+      } catch (e) {
+        if (e && e.code === 'LOGIN_REQUIRED') throw e;
+        emit(`[${label}] 第 1 页 (pageSize=${ps}) 失败：${e.message || e}，尝试更小分页...`);
+        if (ps === 100) throw e;
+        continue;
+      }
+      if (String(firstJson?.code) !== '0') {
+        emit(`[${label}] 第 1 页 (pageSize=${ps}) 返回 code=${firstJson?.code}，尝试更小分页...`);
+        continue;
+      }
+      const firstBlock = firstJson?.datas?.[dataKey] || {};
+      const firstRows = Array.isArray(firstBlock.rows) ? firstBlock.rows : [];
+      const totalSize = Number(firstBlock.totalSize || firstRows.length);
+      if (!firstRows.length && totalSize > 0) {
+        emit(`[${label}] 第 1 页空数据但 totalSize=${totalSize}，切换小分页重试...`);
+        continue;
+      }
+      const allRows = [...firstRows];
+      const effPs = firstRows.length || ps;
+      const totalPages = Math.min(maxPages, Math.max(1, Math.ceil(totalSize / Math.max(1, effPs))));
+      emit(`[${label}] 第 1/${totalPages} 页完成：${firstRows.length} 条 / 总计 ${totalSize} 条 (${Date.now() - t1}ms)`);
+      if (allRows.length >= totalSize || firstRows.length < ps || totalPages <= 1) return allRows;
+      // 其余所有分页并发拉取（最大并发 6）
+      const restPages = [];
+      for (let p = 2; p <= totalPages; p++) restPages.push(p);
+      emit(`[${label}] 启动并发拉取剩余 ${restPages.length} 页 (并发=6)...`);
+      let done = 1;
+      const pageTasks = restPages.map((pageNum) => async () => {
+        const tp = Date.now();
+        const json = await postEmapForm(path, { ...baseParams, pageSize: String(ps), pageNumber: String(pageNum) });
+        const rows = (String(json?.code) === '0' && Array.isArray(json?.datas?.[dataKey]?.rows)) ? json.datas[dataKey].rows : [];
+        done++;
+        emit(`[${label}] 第 ${pageNum}/${totalPages} 页完成 (${rows.length} 条, ${Date.now() - tp}ms, 进度 ${done}/${totalPages})`);
+        return rows;
       });
-      if (String(json?.code) !== '0') break;
-      const block = json?.datas?.[dataKey] || {};
-      const rows = Array.isArray(block.rows) ? block.rows : [];
-      if (!rows.length) break;
-      allRows.push(...rows);
-      const totalSize = Number(block.totalSize || allRows.length);
-      if (allRows.length >= totalSize || rows.length < pageSize) break;
+      const restRows = await runPool(pageTasks, 6);
+      for (const arr of restRows) allRows.push(...arr);
+      emit(`[${label}] 全部完成，累计 ${allRows.length} 条`);
+      return allRows;
     }
-    return allRows;
+    return [];
   }
   async function runPool(tasks, concurrency = 4) {
     const results = new Array(tasks.length);
@@ -181,13 +214,18 @@
     await Promise.all(Array.from({ length: Math.min(concurrency, tasks.length) }, () => worker()));
     return results;
   }
-  async function syncAllLeaves(studentIds = [], days = 90) {
+  async function syncAllLeaves(studentIds = [], days = 90, onLog = null) {
     const t0 = Date.now();
+    const emit = (msg) => {
+      try {
+        console.log(`[StuPhoto v${PLUGIN_VERSION}] ${msg}`);
+        if (onLog) onLog(msg);
+      } catch (e) {}
+    };
     const cleanIds = Array.isArray(studentIds)
       ? Array.from(new Set(studentIds.map(s => String(s || '').trim()).filter(Boolean)))
       : [];
-    const safeDays = Math.max(7, Math.min(Number(days) || 90, 365));
-    const since = new Date(Date.now() - safeDays * 86400000).toISOString().slice(0, 10);
+    emit(`开始同步（脚本 v${PLUGIN_VERSION}，探测登录态...）`);
     const probe = await postEmapForm('/qljfw/sys/emapflow/*default/index/queryUserTasks.do', {
       taskType: 'NOTEND',
       appName: EMAP_APP_NAME,
@@ -203,21 +241,29 @@
       err.code = 'LOGIN_REQUIRED';
       throw err;
     }
+    emit(`登录态有效 (${Date.now() - t0}ms)，并发拉取「请假审核」与「销假审核」...`);
     const tasks = [
       () => fetchPaginated(
+        '请假审核',
         '/qljfw/sys/emapflow/*default/index/queryUserTasks.do',
         { taskType: 'ALL_TASK', appName: EMAP_APP_NAME, module: 'modules', page: 'review', action: 'getReviewData', '*order': '-CREATED_AT' },
         'queryUserTasks',
-        25
+        25,
+        2000,
+        emit
       ),
       () => fetchPaginated(
+        '销假审核',
         '/qljfw/sys/emapflow/*default/index/queryUserTasks.do',
         { taskType: 'ALL_TASK', nodeId: 'usertask1,usertask2,usertask3,usertask4', appName: EMAP_APP_NAME, module: 'modules', page: 'reviewxj', action: 'getCancelReviewData', '*order': '-CREATED_AT' },
         'queryUserTasks',
-        25
+        25,
+        2000,
+        emit
       )
     ];
     const [reviewRows, returnRows] = await runPool(tasks, 2);
+    emit(`正在合并去重（请假 ${reviewRows.length} · 销假 ${returnRows.length}）...`);
     const merged = new Map();
     const layers = [[reviewRows, '#/review'], [returnRows, '#/reviewxj']];
     for (const [rows, route] of layers) {
@@ -234,12 +280,13 @@
     const elapsedSec = Math.round(((Date.now() - t0) / 1000) * 100) / 100;
     const now = new Date();
     const syncedAt = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}:${String(now.getSeconds()).padStart(2, '0')}`;
+    emit(`拉取完成：共 ${records.length} 条记录，耗时 ${elapsedSec}s`);
     return {
       records,
       meta: {
         reviewCount: reviewRows.length,
         returnCount: returnRows.length,
-        queryCount: queryRows.length,
+        queryCount: 0,
         totalMerged: records.length,
         filteredByRoster: cleanIds.length > 0,
         rosterSize: cleanIds.length,
@@ -291,7 +338,12 @@
         JSON.stringify({ records: result.records, meta: result.meta, cookie: cookieStr }),
         12000
       );
-      if (!res.ok) return { ok: false, reason: res.data?.error || `主机返回 HTTP ${res.status}` };
+      if (!res.ok) {
+        const hint = res.status === 404
+          ? '本机同步主机版本过旧 (HTTP 404)，请关闭旧黑框后重启「启动请销假自动同步.bat」'
+          : (res.data?.error || `主机返回 HTTP ${res.status}`);
+        return { ok: false, reason: hint };
+      }
       return { ok: true, hostLoggedIn: Boolean(res.data?.loggedIn) };
     } catch (e) {
       return { ok: false, reason: '未检测到本机同步主机 (127.0.0.1:4176)' };
@@ -381,7 +433,9 @@
         wrap.style.background = '#1e293b';
         wrap.textContent = 'StuPhoto：正在翻页拉取请假与销假记录...';
         try {
-          const result = await syncAllLeaves([], 90);
+          const result = await syncAllLeaves([], 90, (msg) => {
+            wrap.textContent = msg;
+          });
           wrap.textContent = `已拉取 ${result.records.length} 条（请假 ${result.meta.reviewCount} / 销假 ${result.meta.returnCount}），正在推送本机主机...`;
           const ck = await readAllEmapCookies();
           const pushRes = await pushResultToLocalHost(result, ck);
@@ -423,7 +477,9 @@
     if (data.type === 'STUPHOTO_SYNC_REQUEST') {
       const requestId = data.requestId;
       try {
-        const result = await syncAllLeaves(data.studentIds || [], data.days || 90);
+        const result = await syncAllLeaves(data.studentIds || [], data.days || 90, (msg) => {
+          window.postMessage({ type: 'STUPHOTO_SYNC_PROGRESS', requestId, message: msg }, '*');
+        });
         pushResultToLocalHost(result, '').catch(() => {});
         window.postMessage({ type: 'STUPHOTO_SYNC_RESPONSE', requestId, ok: true, records: result.records, meta: result.meta }, '*');
       } catch (err) {
