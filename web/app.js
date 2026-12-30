@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r2';
+  const BUILD_REVISION = '0.0.4-r3';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2036,6 +2036,21 @@
       const v = String(student[k] || '').trim();
       if (v) return v;
     }
+    // 兼容通过 Excel/CSV 导入时存入 packMeta.customFields（键名为 extra_N、中文表头在 label 中）
+    const customList = Array.isArray(packMeta?.customFields) ? packMeta.customFields : [];
+    for (const targetLabel of preferred) {
+      const cf = customList.find(c => c && String(c.label || '').trim() === targetLabel);
+      if (cf) {
+        const v = String(student[cf.key] || '').trim();
+        if (v) return v;
+      }
+    }
+    for (const cf of customList) {
+      if (cf && /住宿|宿舍|寝室|楼栋|房号/.test(String(cf.label || ''))) {
+        const v = String(student[cf.key] || '').trim();
+        if (v) return v;
+      }
+    }
     for (const [k, rawV] of Object.entries(student)) {
       if (/住宿|宿舍|寝室/.test(k)) {
         const v = String(rawV || '').trim();
@@ -2044,6 +2059,24 @@
     }
     const rec = leaveRecords.find(r => r.studentNumber === student.studentId && r.dormitory);
     return rec ? rec.dormitory : '未登记宿舍';
+  }
+  function parseDormBuildingRoom(rawDorm) {
+    const raw = String(rawDorm || '').trim();
+    if (!raw || raw === '未登记宿舍') return { building: '未登记宿舍', room: '待补充' };
+    // 常见格式：仙林校区北区3栋302 / 北区3幢302室 / 03号楼-405 / 西苑2#201 / 12舍301 / 3-302
+    const m1 = raw.match(/^(.*?(?:\d+|[一二三四五六七八九十]+|[A-Za-z]+)(?:号楼|栋|幢|楼|舍|#))[\s\-_\/]*([A-Za-z]?\d{2,5})(?:室|房|号)?(?:[^\d].*)?$/);
+    if (m1) {
+      return { building: m1[1].replace(/[\s\-_]+$/, '').trim(), room: m1[2].trim() };
+    }
+    const m2 = raw.match(/^(.+?)[\s\-_\/]+([A-Za-z]?\d{3,5})(?:室|房|号)?(?:[^\d].*)?$/);
+    if (m2) {
+      return { building: m2[1].trim(), room: m2[2].trim() };
+    }
+    const m3 = raw.match(/^(.*?)(\d{3,4})(?:室|房|号|[\-\s]*床.*)?$/);
+    if (m3 && m3[1].trim()) {
+      return { building: m3[1].replace(/[\s\-_]+$/, '').trim(), room: m3[2].trim() };
+    }
+    return { building: raw, room: '—' };
   }
   function renderLeavePane() {
     const nowMs = Date.now();
@@ -2115,27 +2148,44 @@
         return `<div class="leave-student-card ${presence.cls}" onclick="openStudentDetailModal('${escapeHtml(student.studentId)}')">${student.photo ? `<img class="search-avatar-thumb" src="${student.photo}" alt="">` : `<div class="search-avatar-thumb"></div>`}<div style="flex:1;min-width:0;"><div style="display:flex;align-items:center;gap:6px;"><span class="status-dot ${presence.cls}"></span><span style="font-size:14px;font-weight:600;color:var(--text-main);">${escapeHtml(student.name)}</span><span style="font-size:11.5px;color:var(--text-sub);">${escapeHtml(student.studentId)}</span></div><div style="font-size:11.5px;color:var(--text-sub);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(subLine)}</div></div><span class="status-pill-badge ${presence.cls}">${escapeHtml(presence.label)}</span></div>`;
       }).join('');
     } else if (leaveSubView === 'dorm') {
-      const dormMap = new Map();
-      const sourceList = rosterPresence.length ? rosterPresence : Array.from(new Map(leaveRecords.map(r => [r.studentNumber, { student: { studentId: r.studentNumber, name: r.studentName }, presence: computeStudentPresence(r.studentNumber, nowMs), dorm: r.dormitory || '未登记宿舍' }])).values());
+      const buildingMap = new Map();
+      const sourceList = rosterPresence.length
+        ? rosterPresence
+        : Array.from(new Map(leaveRecords.map(r => [r.studentNumber, { student: { studentId: r.studentNumber, name: r.studentName }, presence: computeStudentPresence(r.studentNumber, nowMs), dorm: r.dormitory || '未登记宿舍' }])).values());
       sourceList.forEach(item => {
         if (leaveFilterKey !== 'ALL' && item.presence.label !== leaveFilterKey) return;
         if (q && !`${item.dorm} ${item.student.name} ${item.student.studentId}`.toLowerCase().includes(q)) return;
-        if (!dormMap.has(item.dorm)) dormMap.set(item.dorm, []);
-        dormMap.get(item.dorm).push(item);
+        const { building, room } = parseDormBuildingRoom(item.dorm);
+        if (!buildingMap.has(building)) buildingMap.set(building, new Map());
+        const roomMap = buildingMap.get(building);
+        if (!roomMap.has(room)) roomMap.set(room, []);
+        roomMap.get(room).push(item);
       });
-      if (!dormMap.size) {
-        container.innerHTML = `<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">暂无宿舍分组数据（同步校方记录或导入含“宿舍”列的学生表即可展示）。</div>`;
+      if (!buildingMap.size) {
+        container.innerHTML = `<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">暂无宿舍分组数据（导入含“现住宿地址/宿舍”列的学生表或同步校方记录即可展示）。</div>`;
         return;
       }
-      const dormEntries = Array.from(dormMap.entries()).sort((a, b) => {
-        const awayA = a[1].filter(x => x.presence.priority > 0).length;
-        const awayB = b[1].filter(x => x.presence.priority > 0).length;
-        return (awayB - awayA) || a[0].localeCompare(b[0], 'zh-CN');
+      const buildingEntries = Array.from(buildingMap.entries()).sort((a, b) => {
+        if (a[0] === '未登记宿舍') return 1;
+        if (b[0] === '未登记宿舍') return -1;
+        return a[0].localeCompare(b[0], 'zh-CN', { numeric: true });
       });
-      container.innerHTML = dormEntries.map(([dormName, members]) => {
-        const awayCnt = members.filter(m => m.presence.priority > 0).length;
-        return `<div class="flat-card" style="margin-bottom:8px;padding:12px 14px;"><div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;"><div style="font-size:14px;font-weight:600;color:var(--text-main);">${escapeHtml(dormName)}</div><span style="font-size:11.5px;color:${awayCnt ? 'var(--wrong)' : 'var(--correct)'};font-weight:600;">${awayCnt ? `离校/待核 ${awayCnt}/${members.length}` : `全员在校 (${members.length}人)`}</span></div><div style="display:flex;flex-wrap:wrap;gap:6px;">${members.map(m => `<button type="button" class="flat-btn sm" style="padding:4px 9px;" onclick="openStudentDetailModal('${escapeHtml(m.student.studentId)}')"><span class="status-dot ${m.presence.cls}"></span><span>${escapeHtml(m.student.name)}</span></button>`).join('')}</div></div>`;
-      }).join('');
+      container.innerHTML = `<div class="dorm-building-grid">${buildingEntries.map(([bldgName, roomMap]) => {
+        const allMembers = Array.from(roomMap.values()).flat();
+        const awayCnt = allMembers.filter(m => m.presence.priority > 0).length;
+        const roomEntries = Array.from(roomMap.entries()).sort((a, b) => a[0].localeCompare(b[0], 'zh-CN', { numeric: true }));
+        const rowsHtml = roomEntries.map(([roomNo, members]) => {
+          const sortedMembers = members.slice().sort((a, b) => (b.presence.priority - a.presence.priority) || String(a.student.name || '').localeCompare(String(b.student.name || ''), 'zh-CN'));
+          const chipsHtml = sortedMembers.map(m => {
+            const stTag = m.presence.label !== '在校' ? `<span class="dorm-stu-st">${escapeHtml(m.presence.label)}</span>` : '';
+            return `<button type="button" class="dorm-stu-chip ${m.presence.cls}" title="${escapeHtml(m.student.name)} · ${escapeHtml(m.presence.label)}" onclick="openStudentDetailModal('${escapeHtml(m.student.studentId)}')"><span class="status-dot ${m.presence.cls}"></span><span>${escapeHtml(m.student.name)}</span>${stTag}</button>`;
+          }).join('');
+          return `<div class="dorm-room-row"><div class="dorm-room-no">${escapeHtml(roomNo)}</div><div class="dorm-room-students">${chipsHtml}</div></div>`;
+        }).join('');
+        const statColor = awayCnt ? 'var(--wrong)' : 'var(--correct)';
+        const statTxt = awayCnt ? `异常/离校 ${awayCnt}/${allMembers.length}` : `全员在校 ${allMembers.length}人`;
+        return `<div class="dorm-building-card"><div class="dorm-building-hdr"><div class="dorm-building-title">${escapeHtml(bldgName)}</div><span class="dorm-building-stat" style="color:${statColor};">${statTxt}</span></div><div>${rowsHtml}</div></div>`;
+      }).join('')}</div>`;
     } else if (leaveSubView === 'records') {
       const bCounts = { 'ALL': rangeRecords.length, '请假待办': 0, '请假已办': 0, '销假待办': 0, '销假已办': 0 };
       rangeRecords.forEach(r => { if (bCounts[r.taskBucket] !== undefined) bCounts[r.taskBucket]++; });
@@ -2307,7 +2357,21 @@
           }).join('')}</div>`;
         }
       } catch (err) {
-        renderAttError('附件需安装新版油猴脚本（v1.0.4+）或连接工作电脑同步主机方可在线查看');
+        // 3. 兜底从私有 GitHub Gist 拉取并解密附件包（支持手机端离线查看）
+        const gistItems = await loadGistAttachmentsForTokens(tokens);
+        if (gistItems.length) {
+          if (box) {
+            box.innerHTML = `<div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:6px;">请假附件（${gistItems.length} 个 · 来自 Gist 加密同步）</div><div style="display:flex;flex-wrap:wrap;gap:8px;">${gistItems.map(it => {
+              const safeUrl = escapeHtml(it.dataUrl || '');
+              const safeName = escapeHtml(it.name || 'attachment');
+              return it.isImage
+                ? `<a href="${safeUrl}" download="${safeName}" target="_blank" rel="noopener" style="display:flex;flex-direction:column;align-items:center;gap:4px;text-decoration:none;color:var(--text-sub);font-size:11px;"><img src="${safeUrl}" alt="${safeName}" style="width:92px;height:92px;object-fit:cover;border-radius:8px;border:1px solid var(--border);"><span style="max-width:92px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${safeName}</span></a>`
+                : `<a class="flat-btn sm" href="${safeUrl}" download="${safeName}" target="_blank" rel="noopener">${safeName}</a>`;
+            }).join('')}</div>`;
+          }
+          return;
+        }
+        renderAttError('暂未从 Gist 同步到该条附件（请在工作电脑更新并执行一次「主机手动推送 Gist」，或连接同步主机/新版油猴脚本）');
       }
     }
   }
@@ -2402,6 +2466,66 @@
     leaveAuthSavedAt = savedAt;
   }
   let gistConfig = { gistId: '', token: '', passphrase: '', autoPush: true };
+  let gistAttCache = { gistId: '', updatedAt: '', byToken: null };
+  let gistAttFileMeta = null;
+  async function loadGistAttachmentsForTokens(tokens) {
+    const cleanTokens = (tokens || []).map(t => String(t || '').trim()).filter(Boolean);
+    if (!cleanTokens.length) return [];
+    const gid = parseGistIdClient(gistConfig.gistId || document.getElementById('gistIdInput')?.value);
+    const tok = String(gistConfig.token || document.getElementById('gistTokenInput')?.value || '').trim();
+    const pw = String(gistConfig.passphrase || document.getElementById('gistPassphraseInput')?.value || '').trim();
+    if (!gid || !pw) return [];
+    try {
+      if (!gistAttCache.byToken || gistAttCache.gistId !== gid) {
+        let target = gistAttFileMeta;
+        if (!target) {
+          const headers = { 'Accept': 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };
+          if (tok) headers['Authorization'] = `Bearer ${tok}`;
+          const resp = await fetch(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers, cache: 'no-store' });
+          if (!resp.ok) return [];
+          const data = await resp.json();
+          target = data?.files?.['stuphoto_attachments.enc.json'] || null;
+          gistAttFileMeta = target;
+        }
+        if (!target) return [];
+        let rawContent = target.content || '';
+        if ((target.truncated || !rawContent) && target.raw_url) {
+          const rawResp = await fetch(target.raw_url, { cache: 'no-store' });
+          if (!rawResp.ok) return [];
+          rawContent = await rawResp.text();
+        }
+        let env;
+        try {
+          env = JSON.parse(rawContent);
+        } catch (e) {
+          if (!target.raw_url) return [];
+          const rawResp = await fetch(target.raw_url, { cache: 'no-store' });
+          if (!rawResp.ok) return [];
+          env = JSON.parse(await rawResp.text());
+        }
+        const plain = await decryptGistEnvelope(env, pw);
+        gistAttCache = {
+          gistId: gid,
+          updatedAt: env.updatedAt || '',
+          byToken: (plain && typeof plain.byToken === 'object') ? plain.byToken : {}
+        };
+      }
+      const out = [];
+      const seen = new Set();
+      cleanTokens.forEach(tk => {
+        const list = gistAttCache.byToken?.[tk];
+        if (!Array.isArray(list)) return;
+        list.forEach(it => {
+          if (!it || !it.dataUrl || seen.has(it.fileId)) return;
+          seen.add(it.fileId);
+          out.push(it);
+        });
+      });
+      return out;
+    } catch (e) {
+      return [];
+    }
+  }
   function parseGistIdClient(raw) {
     const s = String(raw || '').trim();
     if (!s) return '';
@@ -2531,6 +2655,8 @@
       const data = await resp.json();
       const files = data?.files || {};
       const target = files['stuphoto_leaves.enc.json'] || Object.values(files).find(f => f && (f.content || f.raw_url));
+      gistAttFileMeta = files['stuphoto_attachments.enc.json'] || null;
+      gistAttCache = { gistId: '', updatedAt: '', byToken: null };
       if (!target) throw new Error('Gist 中尚未推送加密数据（请先在工作电脑点「主机手动推送 Gist」）');
       let rawContent = target.content || '';
       // GitHub Gist API 超过 ~1MB 会截断 file.content（truncated: true），此时自动拉取完整 raw_url
@@ -2556,7 +2682,8 @@
       const stats = await mergeLeaveRecords(rows, true);
       setLastAutoLeaveSyncAt(Date.now());
       leaveLastSyncText = `Gist同步 ${(plain.pushedAt || env.updatedAt || '').slice(11, 16) || new Date().toLocaleTimeString().slice(0, 5)}`;
-      const msg = `Gist 拉取并解密成功：共 ${stats.total} 条记录（更新于 ${env.updatedAt || '未知'}）`;
+      const attHint = gistAttFileMeta ? '（含加密附件包，点开记录自动解密）' : '';
+      const msg = `Gist 拉取并解密成功：共 ${stats.total} 条记录${attHint}（更新于 ${env.updatedAt || '未知'}）`;
       if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">${escapeHtml(msg)}</span>`;
       if (!isSilent) showToast(`已从私有 Gist 同步 ${rows.length} 条记录`, 2800);
       renderLeavePane();
@@ -2585,7 +2712,8 @@
       }
       const r = await bridgeFetch('/api/gist/push', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 25000 });
       if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
-      const msg = `主机已加密推送 ${r.data?.lastPushCount ?? 0} 条记录到私有 Gist（${r.data?.lastPushedAt || '刚刚'}）`;
+      const attCnt = r.data?.attachmentsCount ?? 0;
+      const msg = `主机已加密推送 ${r.data?.lastPushCount ?? 0} 条记录${attCnt ? `、${attCnt} 个附件` : ''}到私有 Gist（${r.data?.lastPushedAt || '刚刚'}）`;
       if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">${escapeHtml(msg)}</span>`;
       showToast('已推送到私有 Gist', 2600);
     } catch (err) {

@@ -50,6 +50,7 @@ CACHE_FILE = DATA_DIR / "leaves_cache.dpapi.json"
 TOKEN_FILE = DATA_DIR / "host_token.dpapi.json"
 GIST_CONFIG_FILE = DATA_DIR / "gist_config.dpapi.json"
 GIST_FILENAME = "stuphoto_leaves.enc.json"
+GIST_ATT_FILENAME = "stuphoto_attachments.enc.json"
 GIST_KDF_ITER = 100000
 SESSION_TTL = 7 * 86400
 CACHE_TTL = 7 * 86400
@@ -147,7 +148,7 @@ def encrypt_gist_envelope(payload_obj: dict[str, Any], passphrase: str) -> dict[
         "iv": base64.b64encode(iv).decode("ascii"),
         "ct": base64.b64encode(ct).decode("ascii"),
         "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "count": len(payload_obj.get("records") or []),
+        "count": len(payload_obj.get("records") or payload_obj.get("byToken") or []),
     }
 def load_or_create_host_token(cli_token: str) -> str:
     if cli_token:
@@ -371,6 +372,84 @@ class SyncHostEngine:
             "lastPushError": self.gist_last_push_error,
             "lastPushCount": self.gist_last_push_count,
         }
+    def _collect_gist_attachments(self, max_tokens: int = 60, max_total_bytes: int = 5 * 1024 * 1024) -> dict[str, list[dict[str, Any]]]:
+        if not self.cookies or not self.cached_records:
+            return {}
+        # 优先收集待办记录与最近 60 天的附件令牌，避免 Gist 体积过大
+        cutoff = (datetime.now() - timedelta(days=60)).strftime("%Y-%m-%d")
+        ordered = sorted(
+            self.cached_records,
+            key=lambda r: (1 if "待办" in str(r.get("taskBucket") or "") else 0, str(r.get("createdAt") or r.get("startAt") or "")),
+            reverse=True,
+        )
+        tokens: list[str] = []
+        seen_tk: set[str] = set()
+        for r in ordered:
+            is_todo = "待办" in str(r.get("taskBucket") or "")
+            d_str = str(r.get("createdAt") or r.get("startAt") or "")[:10]
+            if not is_todo and d_str and d_str < cutoff:
+                continue
+            for tk in (r.get("proveAttr"), r.get("opAttr")):
+                t = str(tk or "").strip()
+                if t and t not in seen_tk:
+                    seen_tk.add(t)
+                    tokens.append(t)
+                    if len(tokens) >= max_tokens:
+                        break
+            if len(tokens) >= max_tokens:
+                break
+        by_token: dict[str, list[dict[str, Any]]] = {}
+        total_bytes = 0
+        for tk in tokens:
+            if total_bytes >= max_total_bytes:
+                break
+            try:
+                items = self.list_attachments([tk])
+            except PermissionError:
+                break
+            except Exception:
+                continue
+            packed: list[dict[str, Any]] = []
+            for it in items:
+                if total_bytes >= max_total_bytes:
+                    break
+                try:
+                    raw, mime = self.download_attachment(it["fileId"])
+                except Exception:
+                    continue
+                if it.get("isImage") and len(raw) > 150 * 1024:
+                    try:
+                        from PIL import Image, ImageOps  # type: ignore
+                        im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
+                        if im.mode not in ("RGB", "L"):
+                            im = im.convert("RGB")
+                        if im.width > 1024 or im.height > 1024:
+                            im.thumbnail((1024, 1024))
+                        buf = io.BytesIO()
+                        im.save(buf, format="JPEG", quality=72, optimize=True)
+                        raw = buf.getvalue()
+                        mime = "image/jpeg"
+                    except Exception:
+                        pass
+                # 单个非图片文件超过 450KB 跳过，避免撑爆单文件 Gist 上限
+                if len(raw) > 450 * 1024 and not it.get("isImage"):
+                    continue
+                if total_bytes + len(raw) > max_total_bytes:
+                    continue
+                total_bytes += len(raw)
+                b64 = base64.b64encode(raw).decode("ascii")
+                clean_mime = str(mime or "application/octet-stream").split(";", 1)[0].strip()
+                packed.append({
+                    "fileId": it["fileId"],
+                    "name": it["name"],
+                    "mime": clean_mime,
+                    "isImage": bool(it.get("isImage") or clean_mime.startswith("image/")),
+                    "dataUrl": f"data:{clean_mime};base64,{b64}",
+                })
+            if packed:
+                by_token[tk] = packed
+        return by_token
+
     def push_to_gist(self) -> dict[str, Any]:
         cfg = self.gist_config
         gid = str(cfg.get("gistId") or "").strip()
@@ -384,7 +463,23 @@ class SyncHostEngine:
             "pushedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
         env = encrypt_gist_envelope(payload, pw)
-        body = json.dumps({"files": {GIST_FILENAME: {"content": json.dumps(env, ensure_ascii=False)}}}, ensure_ascii=False).encode("utf-8")
+        files_patch: dict[str, dict[str, str]] = {
+            GIST_FILENAME: {"content": json.dumps(env, ensure_ascii=False)}
+        }
+        att_count = 0
+        if self.cookies:
+            try:
+                by_token = self._collect_gist_attachments()
+                if by_token:
+                    att_count = sum(len(v) for v in by_token.values())
+                    att_env = encrypt_gist_envelope(
+                        {"byToken": by_token, "pushedAt": payload["pushedAt"]},
+                        pw,
+                    )
+                    files_patch[GIST_ATT_FILENAME] = {"content": json.dumps(att_env, ensure_ascii=False)}
+            except Exception as e:
+                print(f"[SyncHost] 收集附件推送 Gist 失败（不影响记录推送）: {e}", file=sys.stderr)
+        body = json.dumps({"files": files_patch}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             f"https://api.github.com/gists/{gid}",
             data=body,
@@ -398,7 +493,7 @@ class SyncHostEngine:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=20.0) as resp:
+            with urllib.request.urlopen(req, timeout=35.0) as resp:
                 resp.read()
         except urllib.error.HTTPError as e:
             err_msg = f"GitHub API HTTP {e.code}"
@@ -412,12 +507,13 @@ class SyncHostEngine:
         self.gist_last_push_error = ""
         self.gist_config["lastPushedAt"] = self.gist_last_pushed_at
         self.gist_config["lastPushCount"] = self.gist_last_push_count
+        self.gist_config["lastPushAttCount"] = att_count
         try:
             save_encrypted_json(GIST_CONFIG_FILE, self.gist_config)
         except Exception:
             pass
-        print(f"[SyncHost] 已加密推送到私有 Gist ({gid[:8]}...): {env['count']} 条")
-        return {"ok": True, **self.gist_status()}
+        print(f"[SyncHost] 已加密推送到私有 Gist ({gid[:8]}...): {env['count']} 条记录, {att_count} 个附件")
+        return {"ok": True, "attachmentsCount": att_count, **self.gist_status()}
     def _maybe_auto_push_gist(self) -> None:
         if self.gist_config.get("autoPush") and self.gist_status()["configured"]:
             try:
