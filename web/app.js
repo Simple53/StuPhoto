@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r9';
+  const BUILD_REVISION = '0.0.4-r10';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -1972,6 +1972,10 @@
       phone: String(raw.phone || stu?.phone || '').trim(),
       proveAttr: String(raw.proveAttr || '').trim(),
       opAttr: String(raw.opAttr || '').trim(),
+      taskId: String(raw.taskId || '').trim(),
+      nodeId: String(raw.nodeId || '').trim(),
+      defKey: String(raw.defKey || '').trim(),
+      flowStatus: String(raw.flowStatus != null ? raw.flowStatus : '').trim(),
       recordKind: raw.recordKind === 'return' ? 'return' : 'leave',
       taskBucket: String(raw.taskBucket || (raw.recordKind === 'return' ? (['待销假', '待审批', '审核中'].includes(status) ? '销假待办' : '销假已办') : (['待审批', '审核中'].includes(status) ? '请假待办' : '请假已办'))).trim(),
       destination: String(raw.destination || '').trim(),
@@ -2345,8 +2349,10 @@
       ['创建时间', r.createdAt || '—']
     ];
     const nextAct = LEAVE_NEXT_ACTION[r.status];
+    const isPendingApproval = (String(r.taskBucket || '').includes('待办') || ['待审批', '待销假', '审核中'].includes(r.status)) && r.source !== 'manual';
+    const approveBtnHtml = isPendingApproval ? `<button class="flat-btn primary sm" onclick="approveLeaveRecordRemote('${escapeHtml(r.id)}')">同意通过</button>` : '';
     const bodyEl = document.getElementById('leaveDetailModalBody');
-    bodyEl.innerHTML = `<div>${rows.map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--border);"><span style="color:var(--text-sub);flex-shrink:0;">${k}</span><span style="color:var(--text-main);text-align:right;word-break:break-word;">${escapeHtml(v)}</span></div>`).join('')}</div><div id="leaveDetailAttBox" style="padding-top:4px;"><div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:6px;">请假附件（证明材料 / 家长导师意见）</div><div style="font-size:12px;color:var(--text-muted);">${(r.proveAttr || r.opAttr) ? '正在从同步主机加载附件...' : '该记录无上传附件'}</div></div><div style="display:flex;justify-content:flex-end;gap:8px;">${nextAct ? `<button class="flat-btn sm" onclick="advanceLeaveRecord('${escapeHtml(r.id)}');closeModal('leaveDetailModal')">${nextAct.label}</button>` : ''}<button class="flat-btn danger sm" onclick="deleteLeaveRecord('${escapeHtml(r.id)}');closeModal('leaveDetailModal')">删除记录</button></div>`;
+    bodyEl.innerHTML = `<div>${rows.map(([k, v]) => `<div style="display:flex;justify-content:space-between;gap:12px;padding:7px 0;border-bottom:1px solid var(--border);"><span style="color:var(--text-sub);flex-shrink:0;">${k}</span><span style="color:var(--text-main);text-align:right;word-break:break-word;">${escapeHtml(v)}</span></div>`).join('')}</div><div id="leaveDetailAttBox" style="padding-top:4px;"><div style="font-size:12px;font-weight:600;color:var(--text-sub);margin-bottom:6px;">请假附件（证明材料 / 家长导师意见）</div><div style="font-size:12px;color:var(--text-muted);">${(r.proveAttr || r.opAttr) ? '正在从同步主机加载附件...' : '该记录无上传附件'}</div></div><div style="display:flex;justify-content:flex-end;gap:8px;flex-wrap:wrap;margin-top:8px;">${approveBtnHtml}${nextAct ? `<button class="flat-btn sm" onclick="advanceLeaveRecord('${escapeHtml(r.id)}');closeModal('leaveDetailModal')">${nextAct.label}</button>` : ''}<button class="flat-btn danger sm" onclick="deleteLeaveRecord('${escapeHtml(r.id)}');closeModal('leaveDetailModal')">删除记录</button></div>`;
     openModal('leaveDetailModal');
     const tokens = [r.proveAttr, r.opAttr].filter(Boolean);
     if (tokens.length) {
@@ -2421,6 +2427,31 @@
       } catch (err) {}
       // 3. 回退：私有 GitHub Gist 按学生加密附件包（按需请求，72 小时后自动清除）
       await loadGistAttachmentsUI(r.studentNumber, tokens, box, renderGistAttItems, renderAttError, r.id);
+    }
+  }
+  async function approveLeaveRecordRemote(recId) {
+    const r = leaveRecords.find(x => x.id === recId);
+    if (!r) return;
+    const kindTxt = r.recordKind === 'return' ? '销假' : '请假';
+    const comment = prompt(`确认同意通过【${r.studentName}】的${kindTxt}申请？\n请输入审核意见（直接确定默认“同意”）：`, '同意');
+    if (comment === null) return;
+    showToast('正在提交校方审批...', 2800);
+    try {
+      await ensureLocalBridgeBootstrap();
+      const res = await bridgeFetch('/api/leaves/approve', {
+        method: 'POST', auth: true,
+        jsonBody: { recordId: recId, comment: comment.trim() || '同意' },
+        timeoutMs: 30000
+      });
+      if (res.status === 401 && res.data?.code === 'LOGIN_REQUIRED') {
+        throw new Error('工作电脑同步主机的校方会话已过期，请先在工作电脑登录续期');
+      }
+      if (!res.ok) throw new Error(res.data?.error || `HTTP ${res.status}`);
+      showToast('审核通过！正在刷新列表...', 2600);
+      closeModal('leaveDetailModal');
+      await bridgeAutoSyncLeaves(false, false);
+    } catch (err) {
+      showToast(`审批失败：${err.message || '请通过 Tailscale/本机连接工作电脑同步主机'}`, 3600);
     }
   }
   async function exportStudentLeaveZip(sid) {
@@ -4823,7 +4854,7 @@
     rateFlashMemory, selectQuizOption, submitCurrentQuizItem, navigateQuiz, handleQuizNextAction, openPhotoZoom,
     openSheetDrawer, submitFromSheetDrawer, jumpToQuizIndex, switchWrongSubTab, setReviewStrategy, setReviewStudyMode,
     setReviewBatchSize, setCustomBatchSize, startWrongOrFavDirect, startWrongOrFavByMajor, setExamCount, startMockExam,
-    reviewExamWrongs, switchLeaveSubView, setMentorFilter, setInfoField, refreshGistAttachments, setDormFilterBuilding, toggleDormOnlyAway, selectLeaveCalendarDay, openLeaveRecordDetail, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
+    reviewExamWrongs, switchLeaveSubView, setMentorFilter, setInfoField, refreshGistAttachments, setDormFilterBuilding, toggleDormOnlyAway, selectLeaveCalendarDay, openLeaveRecordDetail, approveLeaveRecordRemote, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
     setLeaveFilter, openLeaveSyncSettings, openLeaveConnectModal, triggerAutoLeaveSync,
     refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, saveAndPullGistConfig, pullFromPrivateGist, pushBridgeToGistManual, cleanupGistOldAttachments, testGistConnectivity, clearGistConfig, changeLeaveAutoSyncHours, changeLeaveAutoSyncPreset, applyCustomLeaveAutoSyncMin, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
     clearEncryptedLeaveCredentials, handleImportLeaveFile, openAddLeaveModal, submitManualLeave,

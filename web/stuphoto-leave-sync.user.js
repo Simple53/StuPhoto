@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学情考核助手 (StuPhoto) - 请销假自动同步插件
 // @namespace    https://github.com/Simple53/StuPhoto
-// @version      1.1.0
+// @version      1.1.1
 // @description  绕过浏览器跨域限制，直接复用当前主浏览器校方登录态与扩展，自动翻页拉取请假审核与销假审核全部记录并同步至工作电脑主机（支持 GitHub 自动更新）。
 // @author       Simple53
 // @match        https://simple53.github.io/StuPhoto/*
@@ -78,6 +78,13 @@
       phone: String(row.PHONE_NUMBER || '').trim(),
       proveAttr: String(row.PROVE_ATTR || '').trim(),
       opAttr: String(row.OP_ATTR || '').trim(),
+      taskId: String(row.TASKID || '').trim(),
+      nodeId: String(row.NODEID || '').trim(),
+      defKey: String(row.DEFKEY || 'lwNjnuStuLeaveManagement.MainFlow').trim(),
+      flowStatus: String(row.FLOWSTATUS != null ? row.FLOWSTATUS : '').trim(),
+      leaveLenJudge: String(row.LEAVE_LEN_JUDGE != null ? row.LEAVE_LEN_JUDGE : '').trim(),
+      isPush: String(row.IS_PUSH != null ? row.IS_PUSH : '').trim(),
+      zbwid: String(row.ZBWID || '').trim(),
       recordKind: route === '#/reviewxj' ? 'return' : 'leave',
       destination: dest,
       summary: String(row.REASON || '').trim(),

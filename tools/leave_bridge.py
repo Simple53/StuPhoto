@@ -315,6 +315,13 @@ def normalize_row(r: dict[str, Any], route: str = "") -> dict[str, Any] | None:
         "phone": str(r.get("PHONE_NUMBER") or "").strip(),
         "proveAttr": str(r.get("PROVE_ATTR") or "").strip(),
         "opAttr": str(r.get("OP_ATTR") or "").strip(),
+        "taskId": str(r.get("TASKID") or "").strip(),
+        "nodeId": str(r.get("NODEID") or "").strip(),
+        "defKey": str(r.get("DEFKEY") or "lwNjnuStuLeaveManagement.MainFlow").strip(),
+        "flowStatus": str(r.get("FLOWSTATUS") if r.get("FLOWSTATUS") is not None else "").strip(),
+        "leaveLenJudge": str(r.get("LEAVE_LEN_JUDGE") if r.get("LEAVE_LEN_JUDGE") is not None else "").strip(),
+        "isPush": str(r.get("IS_PUSH") if r.get("IS_PUSH") is not None else "").strip(),
+        "zbwid": str(r.get("ZBWID") or "").strip(),
         "recordKind": "return" if route == "#/reviewxj" else "leave",
         "taskBucket": "",
         "destination": dest,
@@ -1007,6 +1014,70 @@ class SyncHostEngine:
                 continue
         return items_out
 
+    def approve_leave(self, record_id: str, comment: str = "同意") -> dict[str, Any]:
+        if not self.cookies:
+            raise PermissionError("LOGIN_REQUIRED")
+        target = next((r for r in self.cached_records if r.get("id") == record_id or r.get("rawWid") == record_id), None)
+        if not target:
+            # 缓存未命中时强制刷新一次待办
+            self.sync_leaves(force=True)
+            target = next((r for r in self.cached_records if r.get("id") == record_id or r.get("rawWid") == record_id), None)
+        if not target:
+            raise ValueError("未找到对应的请销假记录，请先同步最新数据")
+        task_id = str(target.get("taskId") or "").strip()
+        node_id = str(target.get("nodeId") or "").strip()
+        flow_status = str(target.get("flowStatus") or "").strip()
+        if not task_id or not node_id:
+            raise ValueError("该记录缺少审批任务信息（TASKID/NODEID），请重新同步最新数据")
+        if flow_status and flow_status != "1":
+            raise ValueError("该记录已审核过，无法重复提交")
+        is_return = target.get("recordKind") == "return"
+        wid = str(target.get("rawWid") or target.get("id") or "").replace("_leave", "").replace("_return", "").strip()
+        form_data: dict[str, Any] = {
+            "WID": wid,
+            "USER_ID": target.get("studentNumber") or "",
+            "USER_NAME": target.get("studentName") or "",
+            "LEAVE_TIME": target.get("startAt") or "",
+            "RETURN_TIME": target.get("endAt") or "",
+            "CREATED_AT": target.get("createdAt") or "",
+            "ZBWID": target.get("zbwid") or "",
+            "LEAVE_LEN": target.get("leaveLen") or "",
+            "LEAVE_LEN_JUDGE": target.get("leaveLenJudge") or "",
+        }
+        if is_return:
+            form_data["REASON"] = target.get("summary") or ""
+            action = "model:T_STU_RETURN_INFO.SAVE"
+        else:
+            form_data["IS_PUSH"] = target.get("isPush") or ""
+            action = "model:T_STU_LEAVE_INFO.SAVE"
+        datas = [{
+            "taskId": task_id,
+            "nodeId": node_id,
+            "USER_ID": target.get("studentNumber") or "",
+            "formData": form_data,
+        }]
+        payload = {
+            "commandType": "submit",
+            "action": action,
+            "execute": "do_submit",
+            "defKey": str(target.get("defKey") or f"{EMAP_APP}.MainFlow"),
+            "flowComment": str(comment or "同意").strip() or "同意",
+            "datas": json.dumps(datas, ensure_ascii=False),
+        }
+        _log(f"提交审批同意: 学号={target.get('studentNumber')} 类型={'销假' if is_return else '请假'} taskId={task_id[:12]}...")
+        res = self.post_emap("/qljfw/sys/emapflow/tasks/batchExecute.do", payload)
+        if not res.get("succeed"):
+            err_msg = str(res.get("msg") or res.get("message") or res)
+            _log(f"审批失败: {err_msg}")
+            raise RuntimeError(f"校方审批失败：{err_msg}")
+        _log(f"审批成功: 学号={target.get('studentNumber')} 类型={'销假' if is_return else '请假'}")
+        # 审批成功后立刻刷新缓存（并按配置自动推送 Gist）
+        try:
+            self.sync_leaves(force=True)
+        except Exception as e:
+            _log(f"审批后刷新记录失败: {e}")
+        return {"ok": True, "message": "审核通过", "recordId": target.get("id")}
+
     def download_attachment(self, file_id: str) -> tuple[bytes, str]:
         if not self.cookies:
             raise PermissionError("LOGIN_REQUIRED")
@@ -1331,6 +1402,10 @@ def make_handler(engine: SyncHostEngine, host_token: str, port: int):
                 if path in ("/leaves/sync", "/api/leaves/sync"):
                     sids = body.get("studentIds") if isinstance(body.get("studentIds"), list) else None
                     return self._json(engine.sync_leaves(student_ids=sids, days=int(body.get("days") or 90), force=bool(body.get("force", True))))
+                if path == "/api/leaves/approve":
+                    rec_id = str(body.get("recordId") or "").strip()
+                    comment = str(body.get("comment") or "同意").strip()
+                    return self._json(engine.approve_leave(rec_id, comment))
                 if path == "/api/leaves/push-cache":
                     recs = body.get("records") if isinstance(body.get("records"), list) else []
                     meta = body.get("meta") if isinstance(body.get("meta"), dict) else {}
