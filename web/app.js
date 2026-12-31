@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r6';
+  const BUILD_REVISION = '0.0.4-r7';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2013,7 +2013,7 @@
     return b >= startDay && a <= endDay;
   }
   function switchLeaveSubView(view) {
-    leaveSubView = ['presence', 'dorm', 'calendar', 'chart'].includes(view) ? view : 'presence';
+    leaveSubView = ['presence', 'dorm', 'mentor', 'info', 'calendar', 'chart'].includes(view) ? view : 'presence';
     renderLeavePane();
   }
   let dormFilterBuilding = 'ALL';
@@ -2034,10 +2034,37 @@
     leaveFilterKey = key || 'ALL';
     renderLeavePane();
   }
-  let leaveRecordBucketFilter = 'ALL';
-  function setLeaveRecordBucket(bucket) {
-    leaveRecordBucketFilter = bucket || 'ALL';
-    renderLeavePane();
+  let mentorSelected = 'ALL';
+  let infoField = '__dorm';
+  function setMentorFilter(v) { mentorSelected = v || 'ALL'; renderLeavePane(); }
+  function setInfoField(v) { infoField = v || '__dorm'; renderLeavePane(); }
+  function findStudentExtra(student, labelRe) {
+    const customList = Array.isArray(packMeta?.customFields) ? packMeta.customFields : [];
+    for (const cf of customList) {
+      if (cf && labelRe.test(String(cf.label || ''))) {
+        const v = String(student[cf.key] || '').trim();
+        if (v) return v;
+      }
+    }
+    for (const [k, raw] of Object.entries(student)) {
+      if (k !== 'photo' && labelRe.test(k)) {
+        const v = String(raw || '').trim();
+        if (v) return v;
+      }
+    }
+    return '';
+  }
+  function getStudentMentor(student) {
+    return findStudentExtra(student, /导师|辅导员|班主任|班导/) || '未登记导师';
+  }
+  function getInfoFieldOptions() {
+    const defs = getAllFieldDefs().filter(f => !['name', 'studentId'].includes(f.key)).map(f => ({ key: f.key, label: f.label }));
+    return [{ key: '__dorm', label: '宿舍' }, { key: '__mentor', label: '导师' }, ...defs];
+  }
+  function getInfoValue(student, key) {
+    if (key === '__dorm') { const d = getStudentDorm(student); return d === '未登记宿舍' ? '' : d; }
+    if (key === '__mentor') { const m = getStudentMentor(student); return m === '未登记导师' ? '' : m; }
+    return String(student[key] || '').trim();
   }
   function getStudentDorm(student) {
     if (!student) return '未登记宿舍';
@@ -2046,27 +2073,8 @@
       const v = String(student[k] || '').trim();
       if (v) return v;
     }
-    // 兼容通过 Excel/CSV 导入时存入 packMeta.customFields（键名为 extra_N、中文表头在 label 中）
-    const customList = Array.isArray(packMeta?.customFields) ? packMeta.customFields : [];
-    for (const targetLabel of preferred) {
-      const cf = customList.find(c => c && String(c.label || '').trim() === targetLabel);
-      if (cf) {
-        const v = String(student[cf.key] || '').trim();
-        if (v) return v;
-      }
-    }
-    for (const cf of customList) {
-      if (cf && /住宿|宿舍|寝室|楼栋|房号/.test(String(cf.label || ''))) {
-        const v = String(student[cf.key] || '').trim();
-        if (v) return v;
-      }
-    }
-    for (const [k, rawV] of Object.entries(student)) {
-      if (/住宿|宿舍|寝室/.test(k)) {
-        const v = String(rawV || '').trim();
-        if (v) return v;
-      }
-    }
+    const extra = findStudentExtra(student, /现住宿|住宿|宿舍|寝室/);
+    if (extra) return extra;
     const rec = leaveRecords.find(r => r.studentNumber === student.studentId && r.dormitory);
     return rec ? rec.dormitory : '未登记宿舍';
   }
@@ -2116,7 +2124,7 @@
         return `<button class="leave-filter-chip ${active ? 'active' : ''}" onclick="setLeaveFilter('${active ? 'ALL' : f.key}')"><span class="leave-filter-num" style="color:${f.color};">${counts[f.key] || 0}</span><span class="leave-filter-lbl"><span class="status-dot ${f.cls}"></span>${f.key}</span></button>`;
       }).join('');
     }
-    ['presence', 'dorm', 'calendar', 'chart'].forEach(v => {
+    ['presence', 'dorm', 'mentor', 'info', 'calendar', 'chart'].forEach(v => {
       const id = 'btnLeaveView' + v.charAt(0).toUpperCase() + v.slice(1);
       document.getElementById(id)?.classList.toggle('active', leaveSubView === v);
     });
@@ -2215,47 +2223,53 @@
         const statTxt = awayCnt ? `异常/离校 ${awayCnt}/${allMembers.length}` : `全员在校 ${allMembers.length}人`;
         return `<div class="dorm-building-card"><div class="dorm-building-hdr"><div class="dorm-building-title">${escapeHtml(bldgName)}</div><span class="dorm-building-stat" style="color:${statColor};">${statTxt}</span></div><div>${rowsHtml}</div></div>`;
       }).join('')}</div>`;
-    } else if (leaveSubView === 'records') {
-      const bCounts = { 'ALL': rangeRecords.length, '请假待办': 0, '请假已办': 0, '销假待办': 0, '销假已办': 0 };
-      rangeRecords.forEach(r => { if (bCounts[r.taskBucket] !== undefined) bCounts[r.taskBucket]++; });
-      // 待办类条目不因日期范围被意外隐藏，始终完整展示
-      const todoAll = leaveRecords.filter(r => {
-        if (!String(r.taskBucket || '').includes('待办')) return false;
-        const stMeta = getLeaveStatusStyle(r);
-        if (leaveFilterKey !== 'ALL' && stMeta.label !== leaveFilterKey) return false;
-        if (!q) return true;
-        return `${r.studentNumber} ${r.studentName} ${r.dormitory} ${r.status} ${r.destination} ${r.summary} ${r.leaveType}`.toLowerCase().includes(q);
-      });
-      bCounts['请假待办'] = todoAll.filter(r => r.taskBucket === '请假待办').length;
-      bCounts['销假待办'] = todoAll.filter(r => r.taskBucket === '销假待办').length;
-      const pillBar = `<div style="display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px;">${['ALL', '请假待办', '请假已办', '销假待办', '销假已办'].map(bk => {
-        const lbl = bk === 'ALL' ? '全部' : bk;
-        const active = leaveRecordBucketFilter === bk;
-        return `<button type="button" class="flat-btn sm ${active ? 'primary' : ''}" style="padding:4px 9px;font-size:11.5px;" onclick="setLeaveRecordBucket('${bk}')">${lbl} (${bCounts[bk] || 0})</button>`;
-      }).join('')}</div>`;
-      const baseList = leaveRecordBucketFilter === '请假待办'
-        ? todoAll.filter(r => r.taskBucket === '请假待办')
-        : leaveRecordBucketFilter === '销假待办'
-          ? todoAll.filter(r => r.taskBucket === '销假待办')
-          : leaveRecordBucketFilter === 'ALL'
-            ? Array.from(new Map([...rangeRecords, ...todoAll].map(r => [r.id, r])).values())
-            : rangeRecords.filter(r => r.taskBucket === leaveRecordBucketFilter);
-      baseList.sort((a, b) => {
-        const ta = String(a.taskBucket || '').includes('待办') ? 1 : 0;
-        const tb = String(b.taskBucket || '').includes('待办') ? 1 : 0;
-        if (ta !== tb) return tb - ta;
-        return String(b.createdAt || b.startAt || '').localeCompare(String(a.createdAt || a.startAt || ''));
-      });
-      if (!baseList.length) {
-        container.innerHTML = `${pillBar}<div style="text-align:center;padding:30px 16px;color:var(--text-muted);font-size:13px;">当前筛选条件下暂无记录。</div>`;
+    } else if (leaveSubView === 'mentor') {
+      if (!allStudents.length) {
+        container.innerHTML = `<div style="text-align:center;padding:38px 16px;color:var(--text-muted);font-size:13px;">请先导入学生数据包（需含「导师/辅导员/班主任」列）。</div>`;
         return;
       }
-      container.innerHTML = pillBar + baseList.slice(0, 200).map(r => {
-        const stMeta = getLeaveStatusStyle(r);
-        const bucketTxt = r.taskBucket || (r.recordKind === 'return' ? '销假已办' : '请假已办');
-        const hasAtt = Boolean(r.proveAttr || r.opAttr);
-        return `<div class="leave-student-card ${stMeta.cls}" style="cursor:pointer;flex-direction:column;align-items:stretch;gap:6px;" onclick="openLeaveRecordDetail('${escapeHtml(r.id)}')"><div style="display:flex;justify-content:space-between;align-items:center;gap:8px;"><div style="display:flex;align-items:center;gap:6px;min-width:0;"><span class="status-dot ${stMeta.cls}"></span><strong style="font-size:14px;">${escapeHtml(r.studentName)}</strong><span style="font-size:11.5px;color:var(--text-sub);">${escapeHtml(r.studentNumber)}${r.dormitory ? ` · ${escapeHtml(r.dormitory)}` : ''}</span></div><span class="status-pill-badge ${stMeta.cls}">${escapeHtml(bucketTxt)}</span></div><div style="font-size:12px;color:var(--text-sub);line-height:1.45;">${escapeHtml(formatLeaveRange(r))} · ${escapeHtml(r.leaveType || '请假')}${r.destination ? ` · ${escapeHtml(r.destination)}` : ''}${hasAtt ? ' · 含附件' : ''}${r.summary ? `<br>${escapeHtml(r.summary)}` : ''}</div></div>`;
-      }).join('');
+      const groups = new Map();
+      const nameSet = new Set();
+      rosterPresence.forEach(item => {
+        const m = getStudentMentor(item.student);
+        nameSet.add(m);
+        if (leaveFilterKey !== 'ALL' && item.presence.label !== leaveFilterKey) return;
+        if (dormOnlyAway && item.presence.priority <= 0) return;
+        if (mentorSelected !== 'ALL' && m !== mentorSelected) return;
+        if (q && !`${m} ${item.student.name} ${item.student.studentId}`.toLowerCase().includes(q)) return;
+        if (!groups.has(m)) groups.set(m, []);
+        groups.get(m).push(item);
+      });
+      if (mentorSelected !== 'ALL' && !nameSet.has(mentorSelected)) mentorSelected = 'ALL';
+      const mentorNames = Array.from(nameSet).sort((a, b) => (a === '未登记导师') - (b === '未登记导师') || a.localeCompare(b, 'zh-CN'));
+      const bar = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;"><button type="button" class="flat-btn sm ${dormOnlyAway ? 'primary' : ''}" style="padding:5px 10px;font-size:12px;flex-shrink:0;" onclick="toggleDormOnlyAway()">${dormOnlyAway ? '✓ 仅看异常·离校' : '仅看异常·离校'}</button><select class="flat-select" style="width:auto;min-width:130px;padding:4px 10px;font-size:12px;" onchange="setMentorFilter(this.value)"><option value="ALL"${mentorSelected === 'ALL' ? ' selected' : ''}>全部导师 (${mentorNames.length})</option>${mentorNames.map(n => `<option value="${escapeHtml(n)}"${mentorSelected === n ? ' selected' : ''}>${escapeHtml(n)}</option>`).join('')}</select></div>`;
+      if (!groups.size) {
+        container.innerHTML = `${bar}<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">当前筛选条件下暂无学生。</div>`;
+        return;
+      }
+      const entries = Array.from(groups.entries()).sort((a, b) => (a[0] === '未登记导师') - (b[0] === '未登记导师') || a[0].localeCompare(b[0], 'zh-CN'));
+      container.innerHTML = bar + `<div class="dorm-building-grid">${entries.map(([mentor, members]) => {
+        const away = members.filter(m => m.presence.priority > 0).length;
+        const chips = members.slice().sort((a, b) => (b.presence.priority - a.presence.priority) || String(a.student.studentId).localeCompare(String(b.student.studentId))).map(m => {
+          const tag = m.presence.label !== '在校' ? `<span class="dorm-stu-st">${escapeHtml(m.presence.label)}</span>` : '';
+          return `<button type="button" class="dorm-stu-chip ${m.presence.cls}" onclick="openStudentDetailModal('${escapeHtml(m.student.studentId)}')"><span class="status-dot ${m.presence.cls}"></span><span>${escapeHtml(m.student.name)}</span>${tag}</button>`;
+        }).join('');
+        return `<div class="dorm-building-card"><div class="dorm-building-hdr"><div class="dorm-building-title">${escapeHtml(mentor)}</div><span class="dorm-building-stat" style="color:${away ? 'var(--wrong)' : 'var(--correct)'};">${away ? `异常/离校 ${away}/${members.length}` : `全员在校 ${members.length}人`}</span></div><div class="dorm-room-students" style="padding:10px 12px;">${chips}</div></div>`;
+      }).join('')}</div>`;
+    } else if (leaveSubView === 'info') {
+      if (!allStudents.length) {
+        container.innerHTML = `<div style="text-align:center;padding:38px 16px;color:var(--text-muted);font-size:13px;">请先导入学生数据包。</div>`;
+        return;
+      }
+      const opts = getInfoFieldOptions();
+      if (!opts.some(o => o.key === infoField)) infoField = opts[0].key;
+      const cur = opts.find(o => o.key === infoField);
+      const bar = `<div style="display:flex;align-items:center;gap:8px;margin-bottom:8px;font-size:12px;color:var(--text-sub);"><span>显示字段</span><select class="flat-select" style="width:auto;min-width:120px;padding:4px 10px;font-size:12px;" onchange="setInfoField(this.value)">${opts.map(o => `<option value="${escapeHtml(o.key)}"${o.key === infoField ? ' selected' : ''}>${escapeHtml(o.label)}</option>`).join('')}</select></div>`;
+      const rows = rosterPresence.map(item => ({ ...item, val: getInfoValue(item.student, infoField) })).filter(item => {
+        if (leaveFilterKey !== 'ALL' && item.presence.label !== leaveFilterKey) return false;
+        return !q || `${item.student.name} ${item.student.studentId} ${item.val}`.toLowerCase().includes(q);
+      });
+      container.innerHTML = bar + (rows.length ? rows.slice(0, 300).map(({ student, presence, val }) => `<div class="leave-student-card ${presence.cls}" onclick="openStudentDetailModal('${escapeHtml(student.studentId)}')">${student.photo ? `<img class="search-avatar-thumb" src="${student.photo}" alt="">` : `<div class="search-avatar-thumb"></div>`}<div style="flex:1;min-width:0;"><div style="display:flex;align-items:center;gap:6px;"><span class="status-dot ${presence.cls}"></span><span style="font-size:14px;font-weight:600;">${escapeHtml(student.name)}</span><span style="font-size:11.5px;color:var(--text-sub);">${escapeHtml(student.studentId)}</span></div><div style="font-size:12px;color:var(--text-sub);margin-top:3px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(cur.label)}：${escapeHtml(val || '—')}</div></div><span class="status-pill-badge ${presence.cls}">${escapeHtml(presence.label)}</span></div>`).join('') + (rows.length > 300 ? `<div style="text-align:center;padding:10px;font-size:12px;color:var(--text-muted);">仅显示前 300 人，请用搜索缩小范围</div>` : '') : `<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">当前条件下暂无学生。</div>`);
     } else if (leaveSubView === 'calendar') {
       const endDateObj = new Date(range.end + 'T00:00:00');
       const year = endDateObj.getFullYear();
@@ -2398,23 +2412,8 @@
           return;
         }
       } catch (err) {}
-      // 3. 无论油猴或主机是否返回 401/空列表，均自动回退到私有 GitHub Gist 按学生/分片加密附件包
-      const gistItems = await loadGistAttachmentsForTokens(tokens, r.studentNumber);
-      if (gistItems.length) {
-        renderGistAttItems(gistItems);
-        return;
-      }
-      if (!gistConfig.gistId || !gistConfig.passphrase) {
-        renderAttError('未配置私有 Gist，且油猴插件/同步主机暂不可用');
-      } else {
-        renderAttError('为保证手机端秒开不报错，主 Gist 仅同步记录列表。如需查看该生附件，可在工作电脑/Tailscale 直连预览，或点下方「单独推送该生附件到 Gist」');
-        if (box) {
-          const btnWrap = document.createElement('div');
-          btnWrap.style.marginTop = '6px';
-          btnWrap.innerHTML = `<button type="button" class="flat-btn sm" onclick="pushSingleStudentToGist('${escapeHtml(r.studentNumber)}','${escapeHtml(r.id)}')">单独拉取并推送该生附件</button>`;
-          box.appendChild(btnWrap);
-        }
-      }
+      // 3. 回退：私有 GitHub Gist 按学生加密附件包（按需请求，72 小时后自动清除）
+      await loadGistAttachmentsUI(r.studentNumber, tokens, box, renderGistAttItems, renderAttError, r.id);
     }
   }
   async function exportStudentLeaveZip(sid) {
@@ -2508,8 +2507,6 @@
     leaveAuthSavedAt = savedAt;
   }
   let gistConfig = { gistId: '', token: '', passphrase: '', autoPush: true };
-  let gistAttCache = { gistId: '', updatedAt: '', byToken: null };
-  let gistAttFileMeta = null;
   async function fetchWithRetry(url, options = {}, timeoutMs = 20000, retries = 2) {
     let lastErr = null;
     for (let attempt = 0; attempt <= retries; attempt++) {
@@ -2534,79 +2531,95 @@
     const reason = isAbort ? '连接超时' : '网络请求失败（Failed to fetch）';
     throw new Error(`${reason}：无法访问 ${host}，请检查手机网络/切换 5G 或 Wi-Fi 后重试`);
   }
-  async function loadGistAttachmentsForTokens(tokens, studentId = '') {
-    const cleanTokens = (tokens || []).map(t => String(t || '').trim()).filter(Boolean);
-    if (!cleanTokens.length) return [];
-    const gid = parseGistIdClient(gistConfig.gistId || document.getElementById('gistIdInput')?.value);
-    const tok = String(gistConfig.token || document.getElementById('gistTokenInput')?.value || '').trim();
-    const pw = String(gistConfig.passphrase || document.getElementById('gistPassphraseInput')?.value || '').trim();
-    if (!gid || !pw) return [];
-    const stuFileName = studentId ? `stuphoto_stu_${String(studentId).replace(/[^A-Za-z0-9_\-]/g, '')}.enc.json` : '';
-    try {
-      const headers = { 'Accept': 'application/vnd.github+json' };
-      if (tok) headers['Authorization'] = `Bearer ${tok}`;
-      const cacheKey = `${gid}:${stuFileName || 'legacy'}`;
-      if (!gistAttCache.byToken || gistAttCache.gistId !== cacheKey) {
-        let target = stuFileName && gistAttStuFiles?.[stuFileName] ? gistAttStuFiles[stuFileName] : gistAttFileMeta;
-        if (!target) {
-          const resp = await fetchWithRetry(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers, cache: 'no-store' }, 20000, 1);
-          if (!resp.ok) return [];
-          const data = await resp.json();
-          const files = data?.files || {};
-          target = (stuFileName && files[stuFileName]) || files['stuphoto_attachments.enc.json'] || null;
-          gistAttFileMeta = files['stuphoto_attachments.enc.json'] || null;
-        }
-        if (!target) return [];
-        let rawContent = target.content || '';
-        if ((target.truncated || !rawContent) && target.raw_url) {
-          const rawResp = await fetchWithRetry(target.raw_url, { cache: 'no-store' }, 20000, 1);
-          if (!rawResp.ok) return [];
-          rawContent = await rawResp.text();
-        }
-        let env;
-        try {
-          env = JSON.parse(rawContent);
-        } catch (e) {
-          if (!target.raw_url) return [];
-          const rawResp = await fetchWithRetry(target.raw_url, { cache: 'no-store' }, 20000, 1);
-          if (!rawResp.ok) return [];
-          env = JSON.parse(await rawResp.text());
-        }
-        const plain = await decryptGistEnvelope(env, pw);
-        gistAttCache = {
-          gistId: cacheKey,
-          updatedAt: env.updatedAt || '',
-          byToken: (plain && typeof plain.byToken === 'object') ? plain.byToken : {}
-        };
-      }
-      const out = [];
-      const seen = new Set();
-      cleanTokens.forEach(tk => {
-        const list = gistAttCache.byToken?.[tk];
-        if (!Array.isArray(list)) return;
-        list.forEach(it => {
-          if (!it || !it.dataUrl || seen.has(it.fileId)) return;
-          seen.add(it.fileId);
-          out.push(it);
-        });
-      });
-      return out;
-    } catch (e) {
-      return [];
-    }
+  const GIST_REQ_FILE = 'stuphoto_req.enc.json';
+  let forceGistAtt = false;
+  const gistHeaders = (tok, json = false) => {
+    const h = { 'Accept': 'application/vnd.github+json' };
+    if (tok) h['Authorization'] = `Bearer ${tok}`;
+    if (json) h['Content-Type'] = 'application/json';
+    return h;
+  };
+  async function gistAttFileName(pw, sid) {
+    const te = new TextEncoder();
+    const key = await crypto.subtle.importKey('raw', te.encode(pw), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    const sig = new Uint8Array(await crypto.subtle.sign('HMAC', key, te.encode(`att:${sid}`)));
+    return `stuphoto_a_${Array.from(sig).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 20)}.enc.json`;
   }
-  let gistAttStuFiles = {};
-  async function pushSingleStudentToGist(studentId, recId) {
-    showToast(`正在通知工作电脑单独拉取学号 ${studentId} 附件...`, 2800);
+  async function fetchGistFiles(gid, tok) {
+    const resp = await fetchWithRetry(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers: gistHeaders(tok), cache: 'no-store' }, 20000, 1);
+    if (!resp.ok) throw new Error(`GitHub API HTTP ${resp.status}`);
+    return (await resp.json()).files || {};
+  }
+  async function readGistFileEnv(file) {
+    let raw = file.content || '';
+    if ((file.truncated || !raw) && file.raw_url) raw = await (await fetchWithRetry(file.raw_url, { cache: 'no-store' }, 20000, 1)).text();
+    return JSON.parse(raw);
+  }
+  async function encryptGistJson(obj, pw) {
+    const te = new TextEncoder();
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const base = await crypto.subtle.importKey('raw', te.encode(pw), { name: 'PBKDF2' }, false, ['deriveKey']);
+    const key = await crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations: 100000, hash: 'SHA-256' }, base, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, te.encode(JSON.stringify(obj))));
+    return { v: 2, alg: 'AES-256-GCM', kdf: 'PBKDF2-SHA256', iter: 100000, salt: bytesToBase64(salt), iv: bytesToBase64(iv), ct: bytesToBase64(ct), updatedAt: new Date().toISOString() };
+  }
+  async function requestGistAttachments(gid, tok, pw, sid) {
+    const env = await encryptGistJson({ ids: [sid], at: Date.now() }, pw);
+    const resp = await fetchWithRetry(`https://api.github.com/gists/${encodeURIComponent(gid)}`, {
+      method: 'PATCH', headers: gistHeaders(tok, true),
+      body: JSON.stringify({ files: { [GIST_REQ_FILE]: { content: JSON.stringify(env) } } })
+    }, 20000, 1);
+    if (!resp.ok) throw new Error(`提交附件请求失败：GitHub API HTTP ${resp.status}（Token 需含 gist 权限）`);
+  }
+  function refreshGistAttachments(sid, recId) {
+    forceGistAtt = true;
+    if (recId) openLeaveRecordDetail(recId);
+  }
+  // 附件按需加载：先读 Gist 中该生的加密附件包；没有则向工作电脑提交请求队列并轮询
+  async function loadGistAttachmentsUI(sid, tokens, box, render, fail, recId) {
+    const gid = parseGistIdClient(gistConfig.gistId);
+    const tok = String(gistConfig.token || '').trim();
+    const pw = String(gistConfig.passphrase || '').trim();
+    const retry = `<div style="margin-top:8px;"><button type="button" class="flat-btn sm" onclick="refreshGistAttachments('${escapeHtml(sid)}','${escapeHtml(recId)}')">重新向工作电脑拉取</button></div>`;
+    const finish = (fn, arg) => { fn(arg); if (box) box.insertAdjacentHTML('beforeend', retry); };
+    if (!gid || !pw) return fail('未配置私有 Gist，且油猴插件/同步主机暂不可用');
+    const force = forceGistAtt;
+    forceGistAtt = false;
+    const show = (msg) => { if (box) box.innerHTML = `<div style="font-size:12px;color:var(--text-sub);">${escapeHtml(msg)}</div>`; };
+    const consume = async (env) => {
+      const plain = await decryptGistEnvelope(env, pw);
+      if (plain.error) { finish(fail, plain.error); return; }
+      const seen = new Set();
+      const items = [];
+      tokens.forEach(tk => (plain.byToken?.[tk] || []).forEach(it => { if (it?.dataUrl && !seen.has(it.fileId)) { seen.add(it.fileId); items.push(it); } }));
+      if (items.length) { render(items); if (box) box.insertAdjacentHTML('beforeend', retry); }
+      else finish(fail, '工作电脑已拉取，但校方未返回该记录的附件（可能已被删除）');
+    };
     try {
-      await ensureLocalBridgeBootstrap();
-      const r = await bridgeFetch('/api/gist/push-student', { method: 'POST', auth: true, jsonBody: { studentId }, timeoutMs: 30000 });
-      if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
-      gistAttCache = { gistId: '', updatedAt: '', byToken: null };
-      showToast(`已推送 ${r.data?.attachmentsCount ?? 0} 个附件（${r.data?.sizeKB ?? 0} KB）`, 2600);
-      if (recId) openLeaveRecordDetail(recId);
-    } catch (err) {
-      showToast(`单独推送失败：${err.message || '需连接工作电脑同步主机'}`, 3200);
+      show('正在从私有 Gist 读取该生附件...');
+      const name = await gistAttFileName(pw, sid);
+      let files = await fetchGistFiles(gid, tok);
+      let baseline = '';
+      if (files[name]) {
+        const env = await readGistFileEnv(files[name]);
+        baseline = env.updatedAt || '';
+        if (!force) { await consume(env); return; }
+      }
+      if (!tok) return fail('Gist 中还没有该生附件，需在设置中填写含 gist 权限的 Token 才能向工作电脑发起拉取请求');
+      await requestGistAttachments(gid, tok, pw, sid);
+      for (let i = 1; i <= 18; i++) {
+        show(`已通知工作电脑拉取该生附件（通常 20～60 秒），等待中 ${i * 6}s...`);
+        await new Promise(r => setTimeout(r, 6000));
+        try { files = await fetchGistFiles(gid, tok); } catch (e) { continue; }
+        if (files[name]) {
+          const env = await readGistFileEnv(files[name]);
+          if ((env.updatedAt || '') !== baseline) { await consume(env); return; }
+        }
+      }
+      finish(fail, '等待超时：请确认工作电脑已运行「启动请销假自动同步.bat」并保持联网');
+    } catch (e) {
+      finish(fail, `附件读取失败：${e.message || e}`);
     }
   }
   async function cleanupGistOldAttachments() {
@@ -2617,9 +2630,6 @@
       const r = await bridgeFetch('/api/gist/cleanup-att', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 25000 });
       if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
       const removed = Array.isArray(r.data?.removed) ? r.data.removed : [];
-      gistAttFileMeta = null;
-      gistAttStuFiles = {};
-      gistAttCache = { gistId: '', updatedAt: '', byToken: null };
       const msg = removed.length ? `已清理 ${removed.length} 个附件包：${removed.join('、')}` : '当前 Gist 已非常精简，无需清理附件包';
       if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">${escapeHtml(msg)}</span>`;
       showToast(msg, 2600);
@@ -2783,10 +2793,6 @@
       const data = await resp.json();
       const files = data?.files || {};
       const target = files['stuphoto_leaves.enc.json'] || Object.values(files).find(f => f && (f.content || f.raw_url));
-      gistAttFileMeta = files['stuphoto_attachments.enc.json'] || null;
-      gistAttStuFiles = {};
-      Object.entries(files).forEach(([k, v]) => { if (k.startsWith('stuphoto_stu_')) gistAttStuFiles[k] = v; });
-      gistAttCache = { gistId: '', updatedAt: '', byToken: null };
       if (!target) throw new Error('Gist 中尚未推送加密数据（请先在工作电脑点「拉取并推送 Gist」）');
       let rawContent = target.content || '';
       // GitHub Gist API 超过 ~1MB 会截断 file.content（truncated: true），此时自动拉取完整 raw_url
@@ -4740,9 +4746,9 @@
     rateFlashMemory, selectQuizOption, submitCurrentQuizItem, navigateQuiz, handleQuizNextAction, openPhotoZoom,
     openSheetDrawer, submitFromSheetDrawer, jumpToQuizIndex, switchWrongSubTab, setReviewStrategy, setReviewStudyMode,
     setReviewBatchSize, setCustomBatchSize, startWrongOrFavDirect, startWrongOrFavByMajor, setExamCount, startMockExam,
-    reviewExamWrongs, switchLeaveSubView, setLeaveRecordBucket, setDormFilterBuilding, toggleDormOnlyAway, selectLeaveCalendarDay, openLeaveRecordDetail, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
+    reviewExamWrongs, switchLeaveSubView, setMentorFilter, setInfoField, refreshGistAttachments, setDormFilterBuilding, toggleDormOnlyAway, selectLeaveCalendarDay, openLeaveRecordDetail, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
     setLeaveFilter, openLeaveSyncSettings, openLeaveConnectModal, triggerAutoLeaveSync,
-    refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, saveAndPullGistConfig, pullFromPrivateGist, pushBridgeToGistManual, pushSingleStudentToGist, cleanupGistOldAttachments, testGistConnectivity, clearGistConfig, changeLeaveAutoSyncHours, changeLeaveAutoSyncPreset, applyCustomLeaveAutoSyncMin, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
+    refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, saveAndPullGistConfig, pullFromPrivateGist, pushBridgeToGistManual, cleanupGistOldAttachments, testGistConnectivity, clearGistConfig, changeLeaveAutoSyncHours, changeLeaveAutoSyncPreset, applyCustomLeaveAutoSyncMin, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
     clearEncryptedLeaveCredentials, handleImportLeaveFile, openAddLeaveModal, submitManualLeave,
     advanceLeaveRecord, quickCloseLeave, deleteLeaveRecord, exportLeaveRecordsJson, clearAllLeaveRecords, changeCalendarMonth,
     resetCalendarToThisMonth, selectCalendarDate, switchSettingsSubTab, openSettingsSection, closeSettingsDetail, toggleAutoCheckUpdate,

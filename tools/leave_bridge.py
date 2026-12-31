@@ -12,6 +12,8 @@ import concurrent.futures
 import ctypes
 import ctypes.wintypes
 import gzip
+import hashlib
+import hmac
 import http.server
 import io
 import json
@@ -51,8 +53,12 @@ TOKEN_FILE = DATA_DIR / "host_token.dpapi.json"
 GIST_CONFIG_FILE = DATA_DIR / "gist_config.dpapi.json"
 SYNC_CONFIG_FILE = DATA_DIR / "sync_config.dpapi.json"
 GIST_FILENAME = "stuphoto_leaves.enc.json"
-GIST_ATT_FILENAME = "stuphoto_attachments.enc.json"
-GIST_KDF_ITER = 100000
+GIST_ATT_FILENAME = "stuphoto_attachments.enc.json"  # 旧版合并附件包（仅用于清理）
+GIST_REQ_FILENAME = "stuphoto_req.enc.json"  # 手机端附件请求队列
+GIST_ATT_PREFIX = "stuphoto_a_"  # 单生附件包：文件名为 HMAC 摘要，不含学号
+GIST_ATT_TTL_SEC = 72 * 3600  # 单生附件包 72 小时后随下次推送自动清除
+GIST_ATT_BUDGET = 450 * 1024  # 单生附件原始字节上限，保证密文 < 1MB 不被 API 截断
+GIST_KDF_ITER = 310000
 def _log(msg: str) -> None:
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     print(f"[SyncHost] [{ts}] {msg}", flush=True)
@@ -152,8 +158,33 @@ def encrypt_gist_envelope(payload_obj: dict[str, Any], passphrase: str) -> dict[
         "iv": base64.b64encode(iv).decode("ascii"),
         "ct": base64.b64encode(ct).decode("ascii"),
         "updatedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        "count": len(payload_obj.get("records") or payload_obj.get("byToken") or []),
     }
+def decrypt_gist_envelope(env: dict[str, Any], passphrase: str) -> dict[str, Any]:
+    from cryptography.hazmat.primitives import hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
+    kdf = PBKDF2HMAC(algorithm=hashes.SHA256(), length=32, salt=base64.b64decode(env["salt"]), iterations=int(env.get("iter") or 100000))
+    plain = AESGCM(kdf.derive(str(passphrase).encode("utf-8"))).decrypt(base64.b64decode(env["iv"]), base64.b64decode(env["ct"]), None)
+    if env.get("enc") == "gzip":
+        plain = gzip.decompress(plain)
+    return json.loads(plain.decode("utf-8"))
+def gist_att_file_name(passphrase: str, sid: str) -> str:
+    digest = hmac.new(str(passphrase).encode("utf-8"), f"att:{sid}".encode("utf-8"), hashlib.sha256).hexdigest()[:20]
+    return f"{GIST_ATT_PREFIX}{digest}.enc.json"
+def compress_image_bytes(raw: bytes, mime: str, side: int = 900, quality: int = 65) -> tuple[bytes, str]:
+    if len(raw) <= 45 * 1024:
+        return raw, mime
+    try:
+        from PIL import Image, ImageOps  # type: ignore
+        im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
+        if im.mode not in ("RGB", "L"):
+            im = im.convert("RGB")
+        im.thumbnail((side, side))
+        buf = io.BytesIO()
+        im.save(buf, format="JPEG", quality=quality, optimize=True)
+        return buf.getvalue(), "image/jpeg"
+    except Exception:
+        return raw, mime
 def load_or_create_host_token(cli_token: str) -> str:
     if cli_token:
         return cli_token
@@ -320,6 +351,7 @@ class SyncHostEngine:
         self.gist_last_pushed_at: str = ""
         self.gist_last_push_error: str = ""
         self.gist_last_push_count: int = 0
+        self._gist_etag: str = ""
         self._load_persisted()
     def _load_persisted(self) -> None:
         s = load_encrypted_json(SESSION_FILE)
@@ -361,7 +393,7 @@ class SyncHostEngine:
         except Exception:
             pass
         self.sync_cfg_event.set()
-        print(f"[SyncHost] 已更新自动同步间隔：{'已关闭' if m <= 0 else f'每 {m:g} 分钟'}")
+        _log(f"已更新自动同步间隔：{'已关闭' if m <= 0 else f'每 {m:g} 分钟'}")
         return {"ok": True, "autoSyncMinutes": self.sync_minutes, "autoSyncHours": self.sync_hours}
     def save_gist_config(self, gist_id: str, token: str, passphrase: str, auto_push: bool = True) -> dict[str, Any]:
         gid = parse_gist_id(gist_id)
@@ -399,260 +431,202 @@ class SyncHostEngine:
             "lastPushError": self.gist_last_push_error,
             "lastPushCount": self.gist_last_push_count,
         }
-    def _collect_gist_attachments(self, max_tokens: int = 40, max_total_bytes: int = 620 * 1024) -> dict[str, list[dict[str, Any]]]:
-        if not self.cookies or not self.cached_records:
-            return {}
-        # 优先收集待办记录与最近 60 天的附件令牌，避免 Gist 体积过大
-        cutoff = (datetime.now() - timedelta(days=60)).strftime("%Y-%m-%d")
-        ordered = sorted(
-            self.cached_records,
-            key=lambda r: (1 if "待办" in str(r.get("taskBucket") or "") else 0, str(r.get("createdAt") or r.get("startAt") or "")),
-            reverse=True,
-        )
-        tokens: list[str] = []
-        seen_tk: set[str] = set()
-        for r in ordered:
-            is_todo = "待办" in str(r.get("taskBucket") or "")
-            d_str = str(r.get("createdAt") or r.get("startAt") or "")[:10]
-            if not is_todo and d_str and d_str < cutoff:
-                continue
-            for tk in (r.get("proveAttr"), r.get("opAttr")):
-                t = str(tk or "").strip()
-                if t and t not in seen_tk:
-                    seen_tk.add(t)
-                    tokens.append(t)
-                    if len(tokens) >= max_tokens:
-                        break
-            if len(tokens) >= max_tokens:
-                break
-        by_token: dict[str, list[dict[str, Any]]] = {}
-        total_bytes = 0
-        for tk in tokens:
-            if total_bytes >= max_total_bytes:
-                break
-            try:
-                items = self.list_attachments([tk])
-            except PermissionError:
-                break
-            except Exception:
-                continue
-            packed: list[dict[str, Any]] = []
-            for it in items:
-                if total_bytes >= max_total_bytes:
-                    break
-                try:
-                    raw, mime = self.download_attachment(it["fileId"])
-                except Exception:
-                    continue
-                if it.get("isImage") and len(raw) > 45 * 1024:
-                    try:
-                        from PIL import Image, ImageOps  # type: ignore
-                        im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
-                        if im.mode not in ("RGB", "L"):
-                            im = im.convert("RGB")
-                        if im.width > 760 or im.height > 760:
-                            im.thumbnail((760, 760))
-                        buf = io.BytesIO()
-                        im.save(buf, format="JPEG", quality=64, optimize=True)
-                        raw = buf.getvalue()
-                        mime = "image/jpeg"
-                    except Exception:
-                        pass
-                # 单个非图片文件超过 250KB 跳过，保持总附件包 < 1MB（手机端内联秒开、避免触发 raw_url 拦截）
-                if len(raw) > 250 * 1024 and not it.get("isImage"):
-                    continue
-                if total_bytes + len(raw) > max_total_bytes:
-                    continue
-                total_bytes += len(raw)
-                b64 = base64.b64encode(raw).decode("ascii")
-                clean_mime = str(mime or "application/octet-stream").split(";", 1)[0].strip()
-                packed.append({
-                    "fileId": it["fileId"],
-                    "name": it["name"],
-                    "mime": clean_mime,
-                    "isImage": bool(it.get("isImage") or clean_mime.startswith("image/")),
-                    "dataUrl": f"data:{clean_mime};base64,{b64}",
-                })
-            if packed:
-                by_token[tk] = packed
-        return by_token
-
-    def push_to_gist(self, cleanup_legacy_att: bool = True) -> dict[str, Any]:
-        cfg = self.gist_config
-        gid = str(cfg.get("gistId") or "").strip()
-        tok = str(cfg.get("token") or "").strip()
-        pw = str(cfg.get("passphrase") or "").strip()
-        if not (gid and tok and pw):
+    # ---------------- 私有 Gist：记录主文件 + 按需单生附件 + 手机端请求队列 ----------------
+    def _gist_creds(self, need_pw: bool = True) -> tuple[str, str, str]:
+        gid = str(self.gist_config.get("gistId") or "").strip()
+        tok = str(self.gist_config.get("token") or "").strip()
+        pw = str(self.gist_config.get("passphrase") or "").strip()
+        if not (gid and tok and (pw or not need_pw)):
             raise ValueError("尚未配置完整的私有 GitHub Gist（Gist ID / Token / 加密口令）")
-        t0 = time.time()
-        payload = {
-            "records": self.cached_records,
-            "meta": self.cached_meta,
-            "pushedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        env = encrypt_gist_envelope(payload, pw)
-        leaves_json = json.dumps(env, ensure_ascii=False)
-        leaves_kb = round(len(leaves_json.encode("utf-8")) / 1024.0, 1)
-        files_patch: dict[str, Any] = {
-            GIST_FILENAME: {"content": leaves_json}
-        }
-        # 默认清理旧版大体积合并附件包，保证手机端拉取 Gist < 1 秒且不触发 Failed to fetch / 1MB 截断
-        if cleanup_legacy_att:
-            files_patch[GIST_ATT_FILENAME] = None
-        _log(f"开始推送私有 Gist ({gid[:8]}...): {env['count']} 条记录, 密文 {leaves_kb} KB")
-        body = json.dumps({"files": files_patch}, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            f"https://api.github.com/gists/{gid}",
-            data=body,
-            method="PATCH",
-            headers={
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {tok}",
-                "Content-Type": "application/json",
-                "User-Agent": "StuPhoto-SyncHost",
-                "X-GitHub-Api-Version": "2022-11-28",
-            },
-        )
+        return gid, tok, pw
+    def _gist_api(self, method: str, files: dict[str, Any] | None = None, timeout: float = 30.0, etag: str = "") -> tuple[int, dict[str, Any], str]:
+        gid, tok, _ = self._gist_creds(need_pw=False)
+        headers = {"Accept": "application/vnd.github+json", "Authorization": f"Bearer {tok}", "User-Agent": "StuPhoto-SyncHost", "X-GitHub-Api-Version": "2022-11-28"}
+        data = None
+        if files is not None:
+            data = json.dumps({"files": files}, ensure_ascii=False).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        if etag:
+            headers["If-None-Match"] = etag
+        req = urllib.request.Request(f"https://api.github.com/gists/{gid}", data=data, method=method, headers=headers)
         try:
-            with urllib.request.urlopen(req, timeout=30.0) as resp:
-                resp.read()
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                return resp.status, (json.loads(raw.decode("utf-8")) if raw else {}), resp.headers.get("ETag") or ""
         except urllib.error.HTTPError as e:
-            err_msg = f"GitHub API HTTP {e.code}"
-            self.gist_last_push_error = err_msg
-            _log(f"Gist 推送失败: {err_msg}")
-            raise RuntimeError(err_msg) from e
+            if e.code == 304:
+                return 304, {}, etag
+            detail = ""
+            try:
+                detail = str(json.loads(e.read().decode("utf-8")).get("message") or "")
+            except Exception:
+                pass
+            raise RuntimeError(f"GitHub API HTTP {e.code}{('：' + detail) if detail else ''}") from e
+    def _gist_existing(self) -> set[str]:
+        _, data, _ = self._gist_api("GET", timeout=20.0)
+        return set((data.get("files") or {}).keys())
+    def _gist_patch(self, files: dict[str, Any], existing: set[str]) -> None:
+        # 关键修复：删除 Gist 中不存在的文件会返回 HTTP 422，只删除真实存在的文件
+        clean = {k: v for k, v in files.items() if v is not None or k in existing}
+        if clean:
+            self._gist_api("PATCH", clean)
+    def _save_gist_config_silent(self) -> None:
+        try:
+            save_encrypted_json(GIST_CONFIG_FILE, self.gist_config)
+        except Exception:
+            pass
+    def push_to_gist(self) -> dict[str, Any]:
+        gid, _, pw = self._gist_creds()
+        t0 = time.time()
+        now_txt = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        count = len(self.cached_records)
+        content = json.dumps(encrypt_gist_envelope({"records": self.cached_records, "meta": self.cached_meta, "pushedAt": now_txt}, pw), ensure_ascii=False)
+        size_kb = round(len(content.encode("utf-8")) / 1024.0, 1)
+        _log(f"开始推送私有 Gist ({gid[:8]}...): {count} 条记录, 密文 {size_kb} KB")
+        try:
+            existing = self._gist_existing()
+            att_files = dict(self.gist_config.get("attFiles") or {})
+            patch: dict[str, Any] = {GIST_FILENAME: {"content": content}}
+            removed: list[str] = []
+            for name in existing:
+                if name == GIST_ATT_FILENAME or name.startswith("stuphoto_stu_"):
+                    patch[name] = None
+                    removed.append(name)
+                elif name.startswith(GIST_ATT_PREFIX):
+                    born = float(att_files.get(name) or 0)
+                    if not born:
+                        att_files[name] = time.time()  # 浏览器端上传的附件包，从现在开始计时
+                    elif time.time() - born > GIST_ATT_TTL_SEC:
+                        patch[name] = None
+                        removed.append(name)
+                        att_files.pop(name, None)
+            self._gist_patch(patch, existing)
         except Exception as e:
             self.gist_last_push_error = str(e)
             _log(f"Gist 推送失败: {e}")
             raise
         cost = round(time.time() - t0, 2)
-        self.gist_last_pushed_at = env["updatedAt"]
-        self.gist_last_push_count = env["count"]
-        self.gist_last_push_error = ""
-        self.gist_config["lastPushedAt"] = self.gist_last_pushed_at
-        self.gist_config["lastPushCount"] = self.gist_last_push_count
-        self.gist_config["lastPushSizeKB"] = leaves_kb
-        try:
-            save_encrypted_json(GIST_CONFIG_FILE, self.gist_config)
-        except Exception:
-            pass
-        _log(f"Gist 推送成功 ({cost}s): {env['count']} 条记录, 密文 {leaves_kb} KB（已瘦身移除旧大附件包）")
-        return {"ok": True, "sizeKB": leaves_kb, "elapsedSec": cost, "attachmentsCount": 0, **self.gist_status()}
-
-    def push_student_to_gist(self, student_id: str) -> dict[str, Any]:
-        sid = re.sub(r"[^A-Za-z0-9_\-]", "", str(student_id or "").strip())
-        if not sid:
-            raise ValueError("学号无效")
-        cfg = self.gist_config
-        gid = str(cfg.get("gistId") or "").strip()
-        tok = str(cfg.get("token") or "").strip()
-        pw = str(cfg.get("passphrase") or "").strip()
-        if not (gid and tok and pw):
-            raise ValueError("尚未配置私有 GitHub Gist")
+        self.gist_last_pushed_at, self.gist_last_push_count, self.gist_last_push_error = now_txt, count, ""
+        self.gist_config.update({"lastPushedAt": now_txt, "lastPushCount": count, "lastPushSizeKB": size_kb, "attFiles": att_files})
+        self._save_gist_config_silent()
+        self._gist_etag = ""
+        _log(f"Gist 推送成功 ({cost}s): {count} 条记录, 密文 {size_kb} KB{f', 清理过期附件包 {len(removed)} 个' if removed else ''}")
+        return {"ok": True, "sizeKB": size_kb, "elapsedSec": cost, "removed": removed, **self.gist_status()}
+    def build_student_attachment_pack(self, sid: str) -> dict[str, list[dict[str, Any]]]:
         if not self.cookies:
             raise PermissionError("LOGIN_REQUIRED")
-        recs = [r for r in self.cached_records if str(r.get("studentNumber") or "").strip() == sid]
-        tokens = []
-        seen_tk = set()
-        for r in recs:
+        tokens: list[str] = []
+        for r in self.cached_records:
+            if str(r.get("studentNumber") or "").strip() != sid:
+                continue
             for tk in (r.get("proveAttr"), r.get("opAttr")):
                 t = str(tk or "").strip()
-                if t and t not in seen_tk:
-                    seen_tk.add(t)
+                if t and t not in tokens:
                     tokens.append(t)
+        if not tokens:
+            return {}
         by_token: dict[str, list[dict[str, Any]]] = {}
-        total_bytes = 0
-        for tk in tokens[:10]:
-            try:
-                items = self.list_attachments([tk])
-            except Exception:
-                continue
+        listed, used = 0, 0
+        for tk in tokens[:12]:
+            items = self.list_attachments([tk])
+            listed += len(items)
             packed: list[dict[str, Any]] = []
             for it in items:
                 try:
                     raw, mime = self.download_attachment(it["fileId"])
+                except PermissionError:
+                    raise
                 except Exception:
                     continue
-                if it.get("isImage") and len(raw) > 45 * 1024:
-                    try:
-                        from PIL import Image, ImageOps  # type: ignore
-                        im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
-                        if im.mode not in ("RGB", "L"):
-                            im = im.convert("RGB")
-                        if im.width > 900 or im.height > 900:
-                            im.thumbnail((900, 900))
-                        buf = io.BytesIO()
-                        im.save(buf, format="JPEG", quality=68, optimize=True)
-                        raw = buf.getvalue()
-                        mime = "image/jpeg"
-                    except Exception:
-                        pass
-                if total_bytes + len(raw) > 700 * 1024:
+                if it.get("isImage"):
+                    raw, mime = compress_image_bytes(raw, mime)
+                if used + len(raw) > GIST_ATT_BUDGET:
                     continue
-                total_bytes += len(raw)
-                b64 = base64.b64encode(raw).decode("ascii")
+                used += len(raw)
                 clean_mime = str(mime or "application/octet-stream").split(";", 1)[0].strip()
                 packed.append({
                     "fileId": it["fileId"],
                     "name": it["name"],
-                    "mime": clean_mime,
                     "isImage": bool(it.get("isImage") or clean_mime.startswith("image/")),
-                    "dataUrl": f"data:{clean_mime};base64,{b64}",
+                    "dataUrl": f"data:{clean_mime};base64,{base64.b64encode(raw).decode('ascii')}",
                 })
             if packed:
                 by_token[tk] = packed
-        fname = f"stuphoto_stu_{sid}.enc.json"
-        env = encrypt_gist_envelope({"studentId": sid, "byToken": by_token, "pushedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, pw)
-        content = json.dumps(env, ensure_ascii=False)
+        if not listed:
+            raise RuntimeError("未从校方获取到附件列表（工作电脑校方会话可能已过期，请在主浏览器打开校方请销假页面刷新登录）")
+        return by_token
+    def push_student_to_gist(self, student_id: str, existing: set[str] | None = None) -> dict[str, Any]:
+        sid = re.sub(r"[^A-Za-z0-9_\-]", "", str(student_id or "").strip())
+        if not sid:
+            raise ValueError("学号无效")
+        _, _, pw = self._gist_creds()
+        now_txt = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        payload: dict[str, Any] = {"studentId": sid, "pushedAt": now_txt}
+        try:
+            payload["byToken"] = self.build_student_attachment_pack(sid)
+        except PermissionError:
+            payload["error"] = "工作电脑同步主机的校方会话已过期，请在工作电脑主浏览器打开校方请销假页面刷新登录（油猴脚本会自动续期）"
+        except Exception as e:
+            payload["error"] = str(e)
+        fname = gist_att_file_name(pw, sid)
+        content = json.dumps(encrypt_gist_envelope(payload, pw), ensure_ascii=False)
         size_kb = round(len(content.encode("utf-8")) / 1024.0, 1)
-        body = json.dumps({"files": {fname: {"content": content}}}, ensure_ascii=False).encode("utf-8")
-        req = urllib.request.Request(
-            f"https://api.github.com/gists/{gid}",
-            data=body,
-            method="PATCH",
-            headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {tok}", "Content-Type": "application/json", "User-Agent": "StuPhoto-SyncHost"},
-        )
-        with urllib.request.urlopen(req, timeout=25.0) as resp:
-            resp.read()
-        att_cnt = sum(len(v) for v in by_token.values())
-        _log(f"单学生附件推送 Gist 成功: 学号 {sid}, {att_cnt} 个附件, {size_kb} KB")
-        return {"ok": True, "studentId": sid, "attachmentsCount": att_cnt, "sizeKB": size_kb, "file": fname}
-
-    def cleanup_gist_attachments(self) -> dict[str, Any]:
-        cfg = self.gist_config
-        gid = str(cfg.get("gistId") or "").strip()
-        tok = str(cfg.get("token") or "").strip()
-        if not (gid and tok):
-            raise ValueError("尚未配置 Gist ID 与 Token")
-        req_get = urllib.request.Request(
-            f"https://api.github.com/gists/{gid}",
-            headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {tok}", "User-Agent": "StuPhoto-SyncHost"},
-        )
-        with urllib.request.urlopen(req_get, timeout=20.0) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        self._gist_api("PATCH", {fname: {"content": content}})
+        att_files = dict(self.gist_config.get("attFiles") or {})
+        att_files[fname] = time.time()
+        self.gist_config["attFiles"] = att_files
+        self._save_gist_config_silent()
+        self._gist_etag = ""
+        att_cnt = sum(len(v) for v in (payload.get("byToken") or {}).values())
+        if payload.get("error"):
+            _log(f"单生附件推送失败（已回写错误供手机端显示）: {payload['error']}")
+        else:
+            _log(f"单生附件推送成功: {att_cnt} 个附件, {size_kb} KB")
+        return {"ok": not payload.get("error"), "error": payload.get("error", ""), "attachmentsCount": att_cnt, "sizeKB": size_kb}
+    def poll_gist_requests(self) -> None:
+        if not self.gist_status()["configured"]:
+            return
+        status, data, etag = self._gist_api("GET", timeout=20.0, etag=self._gist_etag)
+        if status == 304:
+            return
+        self._gist_etag = etag
         files = data.get("files") or {}
-        to_del = {k: None for k in files.keys() if k == GIST_ATT_FILENAME or k.startswith("stuphoto_stu_")}
-        if not to_del:
-            _log("Gist 清理完成: 无需清理的附件包")
-            return {"ok": True, "removed": []}
-        body = json.dumps({"files": to_del}, ensure_ascii=False).encode("utf-8")
-        req_p = urllib.request.Request(
-            f"https://api.github.com/gists/{gid}",
-            data=body,
-            method="PATCH",
-            headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {tok}", "Content-Type": "application/json", "User-Agent": "StuPhoto-SyncHost"},
-        )
-        with urllib.request.urlopen(req_p, timeout=25.0) as resp:
-            resp.read()
-        _log(f"Gist 清理成功，已移除 {len(to_del)} 个附件包: {', '.join(to_del.keys())}")
-        return {"ok": True, "removed": list(to_del.keys())}
-
+        req = files.get(GIST_REQ_FILENAME)
+        if not req:
+            return
+        _, _, pw = self._gist_creds()
+        ids: list[str] = []
+        try:
+            plain = decrypt_gist_envelope(json.loads(req.get("content") or "{}"), pw)
+            for x in plain.get("ids") or []:
+                sid = re.sub(r"[^A-Za-z0-9_\-]", "", str(x or ""))
+                if sid and sid not in ids:
+                    ids.append(sid)
+        except Exception as e:
+            _log(f"手机端请求队列解密失败（口令不一致？）: {e}")
+        if ids:
+            _log(f"收到手机端附件请求: {len(ids)} 名学生，开始拉取")
+        for sid in ids[:5]:
+            try:
+                self.push_student_to_gist(sid)
+            except Exception as e:
+                _log(f"处理附件请求失败: {e}")
+        self._gist_patch({GIST_REQ_FILENAME: None}, set(files.keys()))
+        self._gist_etag = ""
+    def cleanup_gist_attachments(self) -> dict[str, Any]:
+        existing = self._gist_existing()
+        names = [n for n in existing if n in (GIST_ATT_FILENAME, GIST_REQ_FILENAME) or n.startswith(("stuphoto_stu_", GIST_ATT_PREFIX))]
+        self._gist_patch({n: None for n in names}, existing)
+        self.gist_config["attFiles"] = {}
+        self._save_gist_config_silent()
+        _log(f"Gist 附件清理完成：移除 {len(names)} 个文件")
+        return {"ok": True, "removed": names}
     def _maybe_auto_push_gist(self) -> None:
         if self.gist_config.get("autoPush", True) and self.gist_status()["configured"]:
             try:
                 self.push_to_gist()
-            except Exception as e:
-                _log(f"自动推送 Gist 失败: {e}")
+            except Exception:
+                pass  # push_to_gist 已打印带时间戳的失败原因
     def _save_session(self) -> None:
         if self.cookies and self.remember:
             try:
@@ -817,7 +791,7 @@ class SyncHostEngine:
             while time.time() < end and self.is_browser_running() and not self.stop_event.is_set():
                 time.sleep(1.5)
                 if self.harvest_cdp_cookies() and self.probe_session(allow_cdp=False):
-                    print("[SyncHost] 校方登录成功，已加密持久化并启动后台同步。")
+                    _log("校方登录成功，已加密持久化并启动后台同步。")
                     try:
                         self.sync_leaves(force=True)
                     except Exception:
@@ -860,7 +834,7 @@ class SyncHostEngine:
                 self.set_cookie(cookie_str, remember=True)
             except Exception:
                 pass
-        print(f"[SyncHost] 已接收主浏览器油猴插件推送：{len(records)} 条记录")
+        _log(f"已接收主浏览器油猴插件推送：{len(records)} 条记录")
         self._maybe_auto_push_gist()
         return {"ok": True, "count": len(records), "loggedIn": self.logged_in, "gist": self.gist_status()}
 
@@ -1144,8 +1118,19 @@ class SyncHostEngine:
                     try:
                         self.sync_leaves(force=True)
                     except Exception as e:
-                        print(f"[SyncHost] 定时同步异常: {e}", file=sys.stderr)
+                        _log(f"定时同步异常: {e}")
+        def _gist_watch_loop() -> None:
+            last_err = ""
+            while not self.stop_event.wait(20):
+                try:
+                    self.poll_gist_requests()
+                    last_err = ""
+                except Exception as e:
+                    if str(e) != last_err:
+                        last_err = str(e)
+                        _log(f"监听手机端请求失败: {e}")
         threading.Thread(target=_hb_loop, daemon=True, name="HeartbeatThread").start()
+        threading.Thread(target=_gist_watch_loop, daemon=True, name="GistWatchThread").start()
         threading.Thread(target=_sync_loop, daemon=True, name="AutoSyncThread").start()
 def make_handler(engine: SyncHostEngine, host_token: str, port: int):
     class Handler(http.server.BaseHTTPRequestHandler):
@@ -1305,7 +1290,12 @@ def make_handler(engine: SyncHostEngine, host_token: str, port: int):
                             engine.sync_leaves(force=True)
                             refreshed = True
                         except Exception as e:
-                            print(f"[SyncHost] 推送前刷新校方数据失败，继续推送缓存: {e}", file=sys.stderr)
+                            _log(f"推送前刷新校方数据失败，继续推送缓存: {e}")
+                    if refreshed and engine.gist_config.get("autoPush", True):
+                        st = engine.gist_status()  # sync_leaves 已自动推送，避免重复推送
+                        if st.get("lastPushError"):
+                            return self._json({"ok": False, "error": st["lastPushError"], "refreshed": True, **st}, 502)
+                        return self._json({"ok": True, "refreshed": True, "sizeKB": engine.gist_config.get("lastPushSizeKB"), **st})
                     res = engine.push_to_gist()
                     return self._json({**res, "refreshed": refreshed})
                 if path == "/api/gist/push-student":
@@ -1338,7 +1328,7 @@ def make_handler(engine: SyncHostEngine, host_token: str, port: int):
             except PermissionError as e:
                 return self._json({"code": "LOGIN_REQUIRED", "error": str(e) if str(e) != "LOGIN_REQUIRED" else "校方登录已过期，请先完成统一身份认证"}, 401)
             except Exception as e:
-                print(f"[SyncHost] POST {path} error: {type(e).__name__}: {e}", file=sys.stderr)
+                _log(f"POST {path} error: {type(e).__name__}: {e}")
                 return self._json({"error": str(e)}, 502)
     return Handler
 def main() -> None:

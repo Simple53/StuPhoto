@@ -573,10 +573,12 @@
       <div style="padding:8px 20px 0;display:flex;flex-direction:column;gap:8px;">
         <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;">
           <div class="seg-group" style="display:flex;flex:1;min-width:240px;">
-            <button class="seg-btn active" style="flex:1;padding:5px 6px;" id="btnLeaveViewPresence" onclick="switchLeaveSubView('presence')">在校</button>
-            <button class="seg-btn" style="flex:1;padding:5px 6px;" id="btnLeaveViewDorm" onclick="switchLeaveSubView('dorm')">宿舍</button>
-            <button class="seg-btn" style="flex:1;padding:5px 6px;" id="btnLeaveViewCalendar" onclick="switchLeaveSubView('calendar')">日历</button>
-            <button class="seg-btn" style="flex:1;padding:5px 6px;" id="btnLeaveViewChart" onclick="switchLeaveSubView('chart')">图表</button>
+            <button class="seg-btn active" style="flex:1;padding:5px 4px;" id="btnLeaveViewPresence" onclick="switchLeaveSubView('presence')">在校</button>
+            <button class="seg-btn" style="flex:1;padding:5px 4px;" id="btnLeaveViewDorm" onclick="switchLeaveSubView('dorm')">宿舍</button>
+            <button class="seg-btn" style="flex:1;padding:5px 4px;" id="btnLeaveViewMentor" onclick="switchLeaveSubView('mentor')">导师</button>
+            <button class="seg-btn" style="flex:1;padding:5px 4px;" id="btnLeaveViewInfo" onclick="switchLeaveSubView('info')">信息</button>
+            <button class="seg-btn" style="flex:1;padding:5px 4px;" id="btnLeaveViewCalendar" onclick="switchLeaveSubView('calendar')">日历</button>
+            <button class="seg-btn" style="flex:1;padding:5px 4px;" id="btnLeaveViewChart" onclick="switchLeaveSubView('chart')">图表</button>
           </div>
           <input id="leaveSearchInput" class="leave-input" style="flex:1;min-width:130px;padding:6px 10px;" placeholder="搜姓名/学号/宿舍..." oninput="renderLeavePane()">
         </div>
@@ -774,7 +776,7 @@
             <button type="button" class="flat-btn sm" onclick="pullFromPrivateGist(false)">仅手动拉取 Gist</button>
             <button type="button" class="flat-btn sm" onclick="pushBridgeToGistManual()">拉取并推送 Gist</button>
             <button type="button" class="flat-btn sm" onclick="testGistConnectivity()">检测手机网络</button>
-            <button type="button" class="flat-btn sm" onclick="cleanupGistOldAttachments()">清理旧附件包</button>
+            <button type="button" class="flat-btn sm" onclick="cleanupGistOldAttachments()">清理 Gist 附件</button>
             <button type="button" class="flat-btn danger sm" onclick="clearGistConfig()">清除 Gist 配置</button>
           </div>
         </div>
@@ -1212,6 +1214,6 @@
     </div>
   </div>
   <div class="toast-box" id="toastBox"></div>
-  <script src="app.js?v=0.0.4-r6"></script>
+  <script src="app.js?v=0.0.4-r7"></script>
 </body>
 </html>
