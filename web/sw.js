@@ -1,5 +1,5 @@
-const CACHE_NAME = 'StuPhoto-v0.0.4-r13';
-const ASSETS = ['./', './index.html', './app.js?v=0.0.4-r13', './manifest.json', './version.json', './icon.svg'];
+const CACHE_NAME = 'StuPhoto-v0.0.4-r14';
+const ASSETS = ['./', './index.html', './app.js?v=0.0.4-r14', './manifest.json', './version.json', './icon.svg'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE_NAME).then((c) => c.addAll(ASSETS)).then(() => self.skipWaiting()));

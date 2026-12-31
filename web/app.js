@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r13';
+  const BUILD_REVISION = '0.0.4-r14';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -64,6 +64,7 @@
   };
   let userStore = createEmptyUserStore();
   let leaveRecords = [];          // 持久化在 IndexedDB kv('leaveRecords')
+  let presenceOverrides = {};     // 手动覆盖学生在校状态，持久化在 IndexedDB kv('presenceOverrides')，不被同步覆盖
   let leaveSessionToken = '';     // 内存态网关 Token（可由 AES-GCM 加密持久化）
   let leaveEmapEntryUrl = DEFAULT_NNU_EMAP_URL;
   let leaveAuthSavedAt = '';
@@ -691,7 +692,18 @@
     const presenceExtra = p.record
       ? `<div style="font-size:11.5px;color:var(--text-sub);margin-top:3px;">${escapeHtml(formatLeaveRange(p.record))}${p.record.destination ? ` · ${escapeHtml(p.record.destination)}` : ''}${p.record.summary ? ` · ${escapeHtml(p.record.summary)}` : ''}</div>`
       : '';
-    const presenceRowHtml = `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:9px 8px;border-radius:9px;background:var(--bg);border:1px solid var(--border);margin-bottom:6px;"><div style="min-width:0;"><div style="display:flex;align-items:center;gap:7px;"><span style="font-size:12.5px;font-weight:700;color:var(--text-sub);">当前在校状态</span><span class="status-pill-badge ${p.cls}"><span class="status-dot ${p.cls}" style="width:7px;height:7px;"></span>${escapeHtml(p.label)}</span></div> ${presenceExtra} </div> ${p.record && p.record.status !== '已销假' && p.record.status !== '已驳回' ?`<button class="flat-btn sm soft" style="flex-shrink:0;" onclick="quickCloseLeave('${escapeHtml(p.record.id)}', true)">确认销假</button>`: ''} </div>`;
+    const ov = presenceOverrides[sid] || null;
+    const overrideOpts = [
+      ['AUTO', '自动判断（同步）'],
+      ['在校', '手动：在校'],
+      ['离校', '手动：离校'],
+      ['待批假', '手动：待批假'],
+      ['待核销', '手动：待核销'],
+      ['逾期待批', '手动：逾期待批'],
+      ['逾期待核', '手动：逾期待核']
+    ];
+    const overrideSelHtml = `<select class="flat-select" style="width:auto;padding:4px 8px;font-size:11.5px;flex-shrink:0;" onchange="setManualStudentPresence('${escapeHtml(sid)}', this.value)">${overrideOpts.map(([val, lbl]) => `<option value="${val}"${(ov ? ov.label : 'AUTO') === val ? ' selected' : ''}>${lbl}</option>`).join('')}</select>`;
+    const presenceRowHtml = `<div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;padding:9px 8px;border-radius:9px;background:var(--bg);border:1px solid var(--border);margin-bottom:6px;"><div style="min-width:0;flex:1;"><div style="display:flex;align-items:center;gap:7px;flex-wrap:wrap;"><span style="font-size:12.5px;font-weight:700;color:var(--text-sub);">当前在校状态</span><span class="status-pill-badge ${p.cls}"><span class="status-dot ${p.cls}" style="width:7px;height:7px;"></span>${escapeHtml(p.label)}${ov ? ' · 手动' : ''}</span></div> ${presenceExtra} </div><div style="display:flex;align-items:center;gap:6px;flex-shrink:0;">${overrideSelHtml}${p.record && p.record.status !== '已销假' && p.record.status !== '已驳回' ? `<button class="flat-btn sm soft" style="flex-shrink:0;" onclick="quickCloseLeave('${escapeHtml(p.record.id)}', true)">确认销假</button>` : ''}</div></div>`;
     const knownKeys = new Set();
     const rows = [];
     getAllFieldDefs().forEach(f => {
@@ -1917,11 +1929,12 @@
     return PRESENCE_META['在校'];
   }
   function computeStudentPresence(studentId, nowMs = Date.now()) {
+    const sid = String(studentId || '').trim();
     let bestMeta = PRESENCE_META['在校'];
     let bestRec = null;
     for (let i = 0; i < leaveRecords.length; i++) {
       const r = leaveRecords[i];
-      if (String(r.studentNumber || '').trim() !== String(studentId || '').trim()) continue;
+      if (String(r.studentNumber || '').trim() !== sid) continue;
       const p = evalLeaveRowPresence(r, nowMs);
       if (!p) continue;
       if (!bestRec || p.priority > bestMeta.priority || (p.priority === bestMeta.priority && String(r.startAt || '') > String(bestRec.startAt || ''))) {
@@ -1929,7 +1942,26 @@
         bestRec = r;
       }
     }
+    const ov = presenceOverrides[sid];
+    if (ov && PRESENCE_META[ov.label]) {
+      return { ...PRESENCE_META[ov.label], record: bestRec, manualOverride: ov };
+    }
     return { ...bestMeta, record: bestRec };
+  }
+  async function setManualStudentPresence(sid, value) {
+    const cleanSid = String(sid || '').trim();
+    if (!cleanSid) return;
+    if (!value || value === 'AUTO' || !PRESENCE_META[value]) {
+      delete presenceOverrides[cleanSid];
+      showToast('已恢复为同步自动判断');
+    } else {
+      presenceOverrides[cleanSid] = { label: value, updatedAt: new Date().toISOString() };
+      showToast(`已手动设为「${value}」（不会被同步覆盖）`);
+    }
+    try { await idbSetKv('presenceOverrides', presenceOverrides); } catch (e) {}
+    renderLeavePane();
+    renderHomePane();
+    if (currentDetailStudentId === cleanSid) openStudentDetailModal(cleanSid);
   }
   function getLeaveHomeQuickSummary() {
     if (!allStudents.length) return '导入学生后查看在校状态';
@@ -4821,6 +4853,8 @@
       if (savedMeta) packMeta = savedMeta;
       const savedLeaves = await idbGetKv('leaveRecords');
       if (Array.isArray(savedLeaves)) leaveRecords = savedLeaves;
+      const savedOverrides = await idbGetKv('presenceOverrides');
+      if (savedOverrides && typeof savedOverrides === 'object') presenceOverrides = savedOverrides;
       await loadEncryptedLeaveAuth();
       await ingestHostTokenFromUrl();
     } catch (e) { console.error('IndexedDB init error:', e); }
@@ -4846,7 +4880,7 @@
   }
   Object.assign(window, {
     switchBottomTab, jumpToFavTab, cycleThemeMode, applyTheme, handleDailyCheckin, expandInlineSearch,
-    collapseInlineSearch, handleInlineSearch, openStudentDetailModal, copyFieldValue, toggleFavoriteFromDetail, openSingleStudentFlash,
+    collapseInlineSearch, handleInlineSearch, openStudentDetailModal, setManualStudentPresence, copyFieldValue, toggleFavoriteFromDetail, openSingleStudentFlash,
     setPreferredStudyMode, openPracticeSettings, setPracticeBatch, setPracticeOrder, setQuizSubmitMode, toggleReinforceScroll,
     toggleSimNames, toggleFlashDisplayField, resetDefaultFlashFields, refreshReviewRounds, undoHandwriteStroke, clearHandwrite,
     toggleHandwritePinyin, revealHandwriteAnswer, rateHandwrite, startMainPractice, startQuickDeck, resumeAutoSavedSession,
