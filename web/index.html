@@ -773,6 +773,8 @@
             <button type="button" class="flat-btn primary sm" onclick="saveAndPullGistConfig()">保存并手动拉取</button>
             <button type="button" class="flat-btn sm" onclick="pullFromPrivateGist(false)">仅手动拉取 Gist</button>
             <button type="button" class="flat-btn sm" onclick="pushBridgeToGistManual()">拉取并推送 Gist</button>
+            <button type="button" class="flat-btn sm" onclick="testGistConnectivity()">检测手机网络</button>
+            <button type="button" class="flat-btn sm" onclick="cleanupGistOldAttachments()">清理旧附件包</button>
             <button type="button" class="flat-btn danger sm" onclick="clearGistConfig()">清除 Gist 配置</button>
           </div>
         </div>
@@ -1210,6 +1212,6 @@
     </div>
   </div>
   <div class="toast-box" id="toastBox"></div>
-  <script src="app.js?v=0.0.4-r5"></script>
+  <script src="app.js?v=0.0.4-r6"></script>
 </body>
 </html>

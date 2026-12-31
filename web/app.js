@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r5';
+  const BUILD_REVISION = '0.0.4-r6';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2186,9 +2186,9 @@
         if (!roomMap.has(room)) roomMap.set(room, []);
         roomMap.get(room).push(item);
       });
-      const filterBarHtml = `<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-bottom:10px;">
-        <button type="button" class="flat-btn sm ${dormOnlyAway ? 'primary' : ''}" style="padding:3px 9px;font-size:11.5px;" onclick="toggleDormOnlyAway()">${dormOnlyAway ? '✓ 仅看异常·离校' : '仅看异常·离校'}</button>
-        ${allBuildings.length > 1 ? `<button type="button" class="flat-btn sm ${dormFilterBuilding === 'ALL' ? 'primary' : ''}" style="padding:3px 9px;font-size:11.5px;" onclick="setDormFilterBuilding('ALL')">全部楼栋</button>${allBuildings.map(b => `<button type="button" class="flat-btn sm ${dormFilterBuilding === b ? 'primary' : ''}" style="padding:3px 9px;font-size:11.5px;" onclick="setDormFilterBuilding('${escapeHtml(b)}')">${escapeHtml(b)}</button>`).join('')}` : ''}
+      const filterBarHtml = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:10px;">
+        <button type="button" class="flat-btn sm ${dormOnlyAway ? 'primary' : ''}" style="padding:5px 10px;font-size:12px;flex-shrink:0;" onclick="toggleDormOnlyAway()">${dormOnlyAway ? '✓ 仅看异常·离校' : '仅看异常·离校'}</button>
+        ${allBuildings.length > 0 ? `<select class="flat-select" style="width:auto;min-width:130px;padding:4px 10px;font-size:12px;" onchange="setDormFilterBuilding(this.value)"><option value="ALL"${dormFilterBuilding === 'ALL' ? ' selected' : ''}>全部楼栋 (${allBuildings.length})</option>${allBuildings.map(b => `<option value="${escapeHtml(b)}"${dormFilterBuilding === b ? ' selected' : ''}>${escapeHtml(b)}</option>`).join('')}</select>` : ''}
       </div>`;
       if (!buildingMap.size) {
         container.innerHTML = `${filterBarHtml}<div style="text-align:center;padding:34px 16px;color:var(--text-muted);font-size:13px;">当前筛选条件下暂无宿舍数据。</div>`;
@@ -2398,18 +2398,22 @@
           return;
         }
       } catch (err) {}
-      // 3. 无论油猴或主机是否返回 401/空列表，均自动回退到私有 GitHub Gist 加密附件包
-      const gistItems = await loadGistAttachmentsForTokens(tokens);
+      // 3. 无论油猴或主机是否返回 401/空列表，均自动回退到私有 GitHub Gist 按学生/分片加密附件包
+      const gistItems = await loadGistAttachmentsForTokens(tokens, r.studentNumber);
       if (gistItems.length) {
         renderGistAttItems(gistItems);
         return;
       }
       if (!gistConfig.gistId || !gistConfig.passphrase) {
         renderAttError('未配置私有 Gist，且油猴插件/同步主机暂不可用');
-      } else if (!gistAttFileMeta) {
-        renderAttError('私有 Gist 中尚无加密附件包（stuphoto_attachments.enc.json）：请在工作电脑重启同步主机、确认已登录校方账号后点击「拉取并推送 Gist」');
       } else {
-        renderAttError('Gist 附件包中未包含该条记录的附件（仅同步待办及近 60 天记录的附件，且单非图片文件 ≤450KB）');
+        renderAttError('为保证手机端秒开不报错，主 Gist 仅同步记录列表。如需查看该生附件，可在工作电脑/Tailscale 直连预览，或点下方「单独推送该生附件到 Gist」');
+        if (box) {
+          const btnWrap = document.createElement('div');
+          btnWrap.style.marginTop = '6px';
+          btnWrap.innerHTML = `<button type="button" class="flat-btn sm" onclick="pushSingleStudentToGist('${escapeHtml(r.studentNumber)}','${escapeHtml(r.id)}')">单独拉取并推送该生附件</button>`;
+          box.appendChild(btnWrap);
+        }
       }
     }
   }
@@ -2530,24 +2534,27 @@
     const reason = isAbort ? '连接超时' : '网络请求失败（Failed to fetch）';
     throw new Error(`${reason}：无法访问 ${host}，请检查手机网络/切换 5G 或 Wi-Fi 后重试`);
   }
-  async function loadGistAttachmentsForTokens(tokens) {
+  async function loadGistAttachmentsForTokens(tokens, studentId = '') {
     const cleanTokens = (tokens || []).map(t => String(t || '').trim()).filter(Boolean);
     if (!cleanTokens.length) return [];
     const gid = parseGistIdClient(gistConfig.gistId || document.getElementById('gistIdInput')?.value);
     const tok = String(gistConfig.token || document.getElementById('gistTokenInput')?.value || '').trim();
     const pw = String(gistConfig.passphrase || document.getElementById('gistPassphraseInput')?.value || '').trim();
     if (!gid || !pw) return [];
+    const stuFileName = studentId ? `stuphoto_stu_${String(studentId).replace(/[^A-Za-z0-9_\-]/g, '')}.enc.json` : '';
     try {
-      if (!gistAttCache.byToken || gistAttCache.gistId !== gid) {
-        let target = gistAttFileMeta;
+      const headers = { 'Accept': 'application/vnd.github+json' };
+      if (tok) headers['Authorization'] = `Bearer ${tok}`;
+      const cacheKey = `${gid}:${stuFileName || 'legacy'}`;
+      if (!gistAttCache.byToken || gistAttCache.gistId !== cacheKey) {
+        let target = stuFileName && gistAttStuFiles?.[stuFileName] ? gistAttStuFiles[stuFileName] : gistAttFileMeta;
         if (!target) {
-          const headers = { 'Accept': 'application/vnd.github+json' };
-          if (tok) headers['Authorization'] = `Bearer ${tok}`;
           const resp = await fetchWithRetry(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers, cache: 'no-store' }, 20000, 1);
           if (!resp.ok) return [];
           const data = await resp.json();
-          target = data?.files?.['stuphoto_attachments.enc.json'] || null;
-          gistAttFileMeta = target;
+          const files = data?.files || {};
+          target = (stuFileName && files[stuFileName]) || files['stuphoto_attachments.enc.json'] || null;
+          gistAttFileMeta = files['stuphoto_attachments.enc.json'] || null;
         }
         if (!target) return [];
         let rawContent = target.content || '';
@@ -2567,7 +2574,7 @@
         }
         const plain = await decryptGistEnvelope(env, pw);
         gistAttCache = {
-          gistId: gid,
+          gistId: cacheKey,
           updatedAt: env.updatedAt || '',
           byToken: (plain && typeof plain.byToken === 'object') ? plain.byToken : {}
         };
@@ -2586,6 +2593,65 @@
       return out;
     } catch (e) {
       return [];
+    }
+  }
+  let gistAttStuFiles = {};
+  async function pushSingleStudentToGist(studentId, recId) {
+    showToast(`正在通知工作电脑单独拉取学号 ${studentId} 附件...`, 2800);
+    try {
+      await ensureLocalBridgeBootstrap();
+      const r = await bridgeFetch('/api/gist/push-student', { method: 'POST', auth: true, jsonBody: { studentId }, timeoutMs: 30000 });
+      if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
+      gistAttCache = { gistId: '', updatedAt: '', byToken: null };
+      showToast(`已推送 ${r.data?.attachmentsCount ?? 0} 个附件（${r.data?.sizeKB ?? 0} KB）`, 2600);
+      if (recId) openLeaveRecordDetail(recId);
+    } catch (err) {
+      showToast(`单独推送失败：${err.message || '需连接工作电脑同步主机'}`, 3200);
+    }
+  }
+  async function cleanupGistOldAttachments() {
+    const resEl = document.getElementById('gistSyncResult');
+    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在清理 Gist 中旧的大体积附件包...</span>`;
+    try {
+      await ensureLocalBridgeBootstrap();
+      const r = await bridgeFetch('/api/gist/cleanup-att', { method: 'POST', auth: true, jsonBody: {}, timeoutMs: 25000 });
+      if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
+      const removed = Array.isArray(r.data?.removed) ? r.data.removed : [];
+      gistAttFileMeta = null;
+      gistAttStuFiles = {};
+      gistAttCache = { gistId: '', updatedAt: '', byToken: null };
+      const msg = removed.length ? `已清理 ${removed.length} 个附件包：${removed.join('、')}` : '当前 Gist 已非常精简，无需清理附件包';
+      if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">${escapeHtml(msg)}</span>`;
+      showToast(msg, 2600);
+    } catch (err) {
+      const msg = `清理失败：${err.message || '请先在工作电脑启动同步主机'}`;
+      if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(msg)}</span>`;
+      showToast(msg, 3000);
+    }
+  }
+  async function testGistConnectivity() {
+    const resEl = document.getElementById('gistSyncResult');
+    const gid = parseGistIdClient(gistConfig.gistId || document.getElementById('gistIdInput')?.value);
+    const tok = String(gistConfig.token || document.getElementById('gistTokenInput')?.value || '').trim();
+    if (!gid) return showToast('请先填写 Gist ID');
+    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在检测 api.github.com 连通性与 Gist 文件体积...</span>`;
+    const t0 = performance.now();
+    try {
+      const headers = { 'Accept': 'application/vnd.github+json' };
+      if (tok) headers['Authorization'] = `Bearer ${tok}`;
+      const resp = await fetchWithRetry(`https://api.github.com/gists/${encodeURIComponent(gid)}`, { headers, cache: 'no-store' }, 15000, 0);
+      const ms = Math.round(performance.now() - t0);
+      if (!resp.ok) {
+        if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">可连接 api.github.com（${ms}ms），但返回 HTTP ${resp.status}（请检查 Gist ID / Token）</span>`;
+        return;
+      }
+      const data = await resp.json();
+      const files = data?.files || {};
+      const desc = Object.entries(files).map(([n, f]) => `${n} (${((f.size || 0) / 1024).toFixed(1)}KB${f.truncated ? '·已截断' : ''})`).join(' · ');
+      const warnBig = Object.values(files).some(f => (f.size || 0) > 800 * 1024) ? '<br><span style="color:var(--warn);">提示：发现超过 800KB 的文件，建议点「清理旧附件包」瘦身！</span>' : '';
+      if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">网络正常（${ms}ms）</span><br>${escapeHtml(desc || 'Gist 为空')}${warnBig}`;
+    } catch (err) {
+      if (resEl) resEl.innerHTML = `<span style="color:var(--wrong);">${escapeHtml(err.message || '无法连接 GitHub')}</span>`;
     }
   }
   function parseGistIdClient(raw) {
@@ -2718,6 +2784,8 @@
       const files = data?.files || {};
       const target = files['stuphoto_leaves.enc.json'] || Object.values(files).find(f => f && (f.content || f.raw_url));
       gistAttFileMeta = files['stuphoto_attachments.enc.json'] || null;
+      gistAttStuFiles = {};
+      Object.entries(files).forEach(([k, v]) => { if (k.startsWith('stuphoto_stu_')) gistAttStuFiles[k] = v; });
       gistAttCache = { gistId: '', updatedAt: '', byToken: null };
       if (!target) throw new Error('Gist 中尚未推送加密数据（请先在工作电脑点「拉取并推送 Gist」）');
       let rawContent = target.content || '';
@@ -2744,8 +2812,8 @@
       const stats = await mergeLeaveRecords(rows, true);
       setLastAutoLeaveSyncAt(Date.now());
       leaveLastSyncText = `Gist同步 ${(plain.pushedAt || env.updatedAt || '').slice(11, 16) || new Date().toLocaleTimeString().slice(0, 5)}`;
-      const attHint = gistAttFileMeta ? '（含加密附件包，点开记录自动解密）' : '';
-      const msg = `Gist 拉取并解密成功：共 ${stats.total} 条记录${attHint}（更新于 ${env.updatedAt || '未知'}）`;
+      const sizeKB = target.size ? `（${(target.size / 1024).toFixed(1)} KB）` : '';
+      const msg = `Gist 拉取并解密成功：共 ${stats.total} 条记录${sizeKB}（更新于 ${env.updatedAt || '未知'}）`;
       if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">${escapeHtml(msg)}</span>`;
       if (!isSilent) showToast(`已从私有 Gist 同步 ${rows.length} 条记录`, 2800);
       renderLeavePane();
@@ -2774,10 +2842,9 @@
       }
       const r = await bridgeFetch('/api/gist/push', { method: 'POST', auth: true, jsonBody: { forceSync: true }, timeoutMs: 45000 });
       if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);
-      const attCnt = r.data?.attachmentsCount ?? 0;
+      const sizeTxt = r.data?.sizeKB ? ` · 密文 ${r.data.sizeKB} KB` : '';
       const refTxt = r.data?.refreshed ? '（已先拉取校方最新数据）' : '（未检测到校方 Cookie，仅推送本地缓存）';
-      const attWarn = (!attCnt && r.data?.attNote === 'no_cookies') ? ' · 未打包附件' : '';
-      const msg = `主机已加密推送 ${r.data?.lastPushCount ?? 0} 条记录${attCnt ? `、${attCnt} 个附件` : ''}${attWarn}到私有 Gist ${refTxt}（${r.data?.lastPushedAt || '刚刚'}）`;
+      const msg = `主机已加密推送 ${r.data?.lastPushCount ?? 0} 条记录${sizeTxt}到私有 Gist ${refTxt}（${r.data?.lastPushedAt || '刚刚'}）`;
       if (resEl) resEl.innerHTML = `<span style="color:var(--correct);font-weight:600;">${escapeHtml(msg)}</span>`;
       showToast('已推送到私有 Gist', 2600);
     } catch (err) {
@@ -4675,7 +4742,7 @@
     setReviewBatchSize, setCustomBatchSize, startWrongOrFavDirect, startWrongOrFavByMajor, setExamCount, startMockExam,
     reviewExamWrongs, switchLeaveSubView, setLeaveRecordBucket, setDormFilterBuilding, toggleDormOnlyAway, selectLeaveCalendarDay, openLeaveRecordDetail, exportStudentLeaveZip, exportCurrentStudentLeaveZip,
     setLeaveFilter, openLeaveSyncSettings, openLeaveConnectModal, triggerAutoLeaveSync,
-    refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, saveAndPullGistConfig, pullFromPrivateGist, pushBridgeToGistManual, clearGistConfig, changeLeaveAutoSyncHours, changeLeaveAutoSyncPreset, applyCustomLeaveAutoSyncMin, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
+    refreshLeaveBridgeStatus, purgeAllExpiredCaches, saveHostAccessToken, saveAndPullGistConfig, pullFromPrivateGist, pushBridgeToGistManual, pushSingleStudentToGist, cleanupGistOldAttachments, testGistConnectivity, clearGistConfig, changeLeaveAutoSyncHours, changeLeaveAutoSyncPreset, applyCustomLeaveAutoSyncMin, openSchoolLoginNoReferer, bridgeOpenSchoolLogin, bridgeAutoSyncLeaves,
     clearEncryptedLeaveCredentials, handleImportLeaveFile, openAddLeaveModal, submitManualLeave,
     advanceLeaveRecord, quickCloseLeave, deleteLeaveRecord, exportLeaveRecordsJson, clearAllLeaveRecords, changeCalendarMonth,
     resetCalendarToThisMonth, selectCalendarDate, switchSettingsSubTab, openSettingsSection, closeSettingsDetail, toggleAutoCheckUpdate,

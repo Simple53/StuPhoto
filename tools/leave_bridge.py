@@ -53,6 +53,9 @@ SYNC_CONFIG_FILE = DATA_DIR / "sync_config.dpapi.json"
 GIST_FILENAME = "stuphoto_leaves.enc.json"
 GIST_ATT_FILENAME = "stuphoto_attachments.enc.json"
 GIST_KDF_ITER = 100000
+def _log(msg: str) -> None:
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    print(f"[SyncHost] [{ts}] {msg}", flush=True)
 SESSION_TTL = 7 * 86400
 CACHE_TTL = 7 * 86400
 ALLOWED_ORIGINS = [
@@ -474,42 +477,29 @@ class SyncHostEngine:
                 by_token[tk] = packed
         return by_token
 
-    def push_to_gist(self) -> dict[str, Any]:
+    def push_to_gist(self, cleanup_legacy_att: bool = True) -> dict[str, Any]:
         cfg = self.gist_config
         gid = str(cfg.get("gistId") or "").strip()
         tok = str(cfg.get("token") or "").strip()
         pw = str(cfg.get("passphrase") or "").strip()
         if not (gid and tok and pw):
             raise ValueError("尚未配置完整的私有 GitHub Gist（Gist ID / Token / 加密口令）")
+        t0 = time.time()
         payload = {
             "records": self.cached_records,
             "meta": self.cached_meta,
             "pushedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
         }
         env = encrypt_gist_envelope(payload, pw)
-        files_patch: dict[str, dict[str, str]] = {
-            GIST_FILENAME: {"content": json.dumps(env, ensure_ascii=False)}
+        leaves_json = json.dumps(env, ensure_ascii=False)
+        leaves_kb = round(len(leaves_json.encode("utf-8")) / 1024.0, 1)
+        files_patch: dict[str, Any] = {
+            GIST_FILENAME: {"content": leaves_json}
         }
-        att_count = 0
-        att_note = ""
-        if self.cookies:
-            try:
-                by_token = self._collect_gist_attachments()
-                if by_token:
-                    att_count = sum(len(v) for v in by_token.values())
-                    att_env = encrypt_gist_envelope(
-                        {"byToken": by_token, "pushedAt": payload["pushedAt"]},
-                        pw,
-                    )
-                    files_patch[GIST_ATT_FILENAME] = {"content": json.dumps(att_env, ensure_ascii=False)}
-                else:
-                    att_note = "no_attachments_fetched"
-            except Exception as e:
-                att_note = str(e)
-                print(f"[SyncHost] 收集附件推送 Gist 失败（不影响记录推送）: {e}", file=sys.stderr)
-        else:
-            att_note = "no_cookies"
-            print("[SyncHost] 提示：当前主机未持有校方 Cookie，跳过附件打包（保留 Gist 已有附件）")
+        # 默认清理旧版大体积合并附件包，保证手机端拉取 Gist < 1 秒且不触发 Failed to fetch / 1MB 截断
+        if cleanup_legacy_att:
+            files_patch[GIST_ATT_FILENAME] = None
+        _log(f"开始推送私有 Gist ({gid[:8]}...): {env['count']} 条记录, 密文 {leaves_kb} KB")
         body = json.dumps({"files": files_patch}, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             f"https://api.github.com/gists/{gid}",
@@ -524,33 +514,145 @@ class SyncHostEngine:
             },
         )
         try:
-            with urllib.request.urlopen(req, timeout=35.0) as resp:
+            with urllib.request.urlopen(req, timeout=30.0) as resp:
                 resp.read()
         except urllib.error.HTTPError as e:
             err_msg = f"GitHub API HTTP {e.code}"
             self.gist_last_push_error = err_msg
+            _log(f"Gist 推送失败: {err_msg}")
             raise RuntimeError(err_msg) from e
         except Exception as e:
             self.gist_last_push_error = str(e)
+            _log(f"Gist 推送失败: {e}")
             raise
+        cost = round(time.time() - t0, 2)
         self.gist_last_pushed_at = env["updatedAt"]
         self.gist_last_push_count = env["count"]
         self.gist_last_push_error = ""
         self.gist_config["lastPushedAt"] = self.gist_last_pushed_at
         self.gist_config["lastPushCount"] = self.gist_last_push_count
-        self.gist_config["lastPushAttCount"] = att_count
+        self.gist_config["lastPushSizeKB"] = leaves_kb
         try:
             save_encrypted_json(GIST_CONFIG_FILE, self.gist_config)
         except Exception:
             pass
-        print(f"[SyncHost] 已加密推送到私有 Gist ({gid[:8]}...): {env['count']} 条记录, {att_count} 个附件")
-        return {"ok": True, "attachmentsCount": att_count, "attNote": att_note, **self.gist_status()}
+        _log(f"Gist 推送成功 ({cost}s): {env['count']} 条记录, 密文 {leaves_kb} KB（已瘦身移除旧大附件包）")
+        return {"ok": True, "sizeKB": leaves_kb, "elapsedSec": cost, "attachmentsCount": 0, **self.gist_status()}
+
+    def push_student_to_gist(self, student_id: str) -> dict[str, Any]:
+        sid = re.sub(r"[^A-Za-z0-9_\-]", "", str(student_id or "").strip())
+        if not sid:
+            raise ValueError("学号无效")
+        cfg = self.gist_config
+        gid = str(cfg.get("gistId") or "").strip()
+        tok = str(cfg.get("token") or "").strip()
+        pw = str(cfg.get("passphrase") or "").strip()
+        if not (gid and tok and pw):
+            raise ValueError("尚未配置私有 GitHub Gist")
+        if not self.cookies:
+            raise PermissionError("LOGIN_REQUIRED")
+        recs = [r for r in self.cached_records if str(r.get("studentNumber") or "").strip() == sid]
+        tokens = []
+        seen_tk = set()
+        for r in recs:
+            for tk in (r.get("proveAttr"), r.get("opAttr")):
+                t = str(tk or "").strip()
+                if t and t not in seen_tk:
+                    seen_tk.add(t)
+                    tokens.append(t)
+        by_token: dict[str, list[dict[str, Any]]] = {}
+        total_bytes = 0
+        for tk in tokens[:10]:
+            try:
+                items = self.list_attachments([tk])
+            except Exception:
+                continue
+            packed: list[dict[str, Any]] = []
+            for it in items:
+                try:
+                    raw, mime = self.download_attachment(it["fileId"])
+                except Exception:
+                    continue
+                if it.get("isImage") and len(raw) > 45 * 1024:
+                    try:
+                        from PIL import Image, ImageOps  # type: ignore
+                        im = ImageOps.exif_transpose(Image.open(io.BytesIO(raw)))
+                        if im.mode not in ("RGB", "L"):
+                            im = im.convert("RGB")
+                        if im.width > 900 or im.height > 900:
+                            im.thumbnail((900, 900))
+                        buf = io.BytesIO()
+                        im.save(buf, format="JPEG", quality=68, optimize=True)
+                        raw = buf.getvalue()
+                        mime = "image/jpeg"
+                    except Exception:
+                        pass
+                if total_bytes + len(raw) > 700 * 1024:
+                    continue
+                total_bytes += len(raw)
+                b64 = base64.b64encode(raw).decode("ascii")
+                clean_mime = str(mime or "application/octet-stream").split(";", 1)[0].strip()
+                packed.append({
+                    "fileId": it["fileId"],
+                    "name": it["name"],
+                    "mime": clean_mime,
+                    "isImage": bool(it.get("isImage") or clean_mime.startswith("image/")),
+                    "dataUrl": f"data:{clean_mime};base64,{b64}",
+                })
+            if packed:
+                by_token[tk] = packed
+        fname = f"stuphoto_stu_{sid}.enc.json"
+        env = encrypt_gist_envelope({"studentId": sid, "byToken": by_token, "pushedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S")}, pw)
+        content = json.dumps(env, ensure_ascii=False)
+        size_kb = round(len(content.encode("utf-8")) / 1024.0, 1)
+        body = json.dumps({"files": {fname: {"content": content}}}, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"https://api.github.com/gists/{gid}",
+            data=body,
+            method="PATCH",
+            headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {tok}", "Content-Type": "application/json", "User-Agent": "StuPhoto-SyncHost"},
+        )
+        with urllib.request.urlopen(req, timeout=25.0) as resp:
+            resp.read()
+        att_cnt = sum(len(v) for v in by_token.values())
+        _log(f"单学生附件推送 Gist 成功: 学号 {sid}, {att_cnt} 个附件, {size_kb} KB")
+        return {"ok": True, "studentId": sid, "attachmentsCount": att_cnt, "sizeKB": size_kb, "file": fname}
+
+    def cleanup_gist_attachments(self) -> dict[str, Any]:
+        cfg = self.gist_config
+        gid = str(cfg.get("gistId") or "").strip()
+        tok = str(cfg.get("token") or "").strip()
+        if not (gid and tok):
+            raise ValueError("尚未配置 Gist ID 与 Token")
+        req_get = urllib.request.Request(
+            f"https://api.github.com/gists/{gid}",
+            headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {tok}", "User-Agent": "StuPhoto-SyncHost"},
+        )
+        with urllib.request.urlopen(req_get, timeout=20.0) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        files = data.get("files") or {}
+        to_del = {k: None for k in files.keys() if k == GIST_ATT_FILENAME or k.startswith("stuphoto_stu_")}
+        if not to_del:
+            _log("Gist 清理完成: 无需清理的附件包")
+            return {"ok": True, "removed": []}
+        body = json.dumps({"files": to_del}, ensure_ascii=False).encode("utf-8")
+        req_p = urllib.request.Request(
+            f"https://api.github.com/gists/{gid}",
+            data=body,
+            method="PATCH",
+            headers={"Accept": "application/vnd.github+json", "Authorization": f"Bearer {tok}", "Content-Type": "application/json", "User-Agent": "StuPhoto-SyncHost"},
+        )
+        with urllib.request.urlopen(req_p, timeout=25.0) as resp:
+            resp.read()
+        _log(f"Gist 清理成功，已移除 {len(to_del)} 个附件包: {', '.join(to_del.keys())}")
+        return {"ok": True, "removed": list(to_del.keys())}
+
     def _maybe_auto_push_gist(self) -> None:
-        if self.gist_config.get("autoPush") and self.gist_status()["configured"]:
+        if self.gist_config.get("autoPush", True) and self.gist_status()["configured"]:
             try:
                 self.push_to_gist()
             except Exception as e:
-                print(f"[SyncHost] 自动推送 Gist 失败: {e}", file=sys.stderr)
+                _log(f"自动推送 Gist 失败: {e}")
     def _save_session(self) -> None:
         if self.cookies and self.remember:
             try:
@@ -814,6 +916,7 @@ class SyncHostEngine:
                     return {"records": self.cached_records, "meta": {**self.cached_meta, "cached": True, "sessionExpired": True}}
                 raise PermissionError("LOGIN_REQUIRED")
             t0 = time.time()
+            _log("开始拉取校方请销假记录（4分类并发）...")
             # 明确并发拉取 4 个独立分类：请假待办 / 请假已办 / 销假待办 / 销假已办
             def _fetch_bucket(page: str, action: str, task_type: str, node_id: str = "") -> list[dict[str, Any]]:
                 params = {"taskType": task_type, "appName": EMAP_APP, "module": "modules", "page": page, "action": action, "*order": "-CREATED_AT"}
@@ -869,7 +972,7 @@ class SyncHostEngine:
                 "cached": False,
             }
             self._save_cache()
-            print(f"[SyncHost] 4分类同步完成 ({cost}s): 请假待办={len(lt_rows)} 请假已办={len(ld_rows)} 销假待办={len(rt_rows)} 销假已办={len(rd_rows)} 合并={len(records)}")
+            _log(f"拉取完成 ({cost}s): 请假待办={len(lt_rows)} 请假已办={len(ld_rows)} 销假待办={len(rt_rows)} 销假已办={len(rd_rows)} 合并={len(records)}")
             self._maybe_auto_push_gist()
             return {"records": records, "meta": self.cached_meta}
 
@@ -1028,7 +1131,7 @@ class SyncHostEngine:
             while not self.stop_event.wait(self.heartbeat_min * 60):
                 if self.cookies or self.is_browser_running():
                     ok = self.probe_session(allow_cdp=True, is_heartbeat=True)
-                    print(f"[SyncHost] 心跳 #{self.heartbeat_count} ({self.last_heartbeat_at}): {'存活' if ok else '已过期/未登录'}")
+                    _log(f"心跳 #{self.heartbeat_count}: {'存活' if ok else '已过期/未登录'}")
         def _sync_loop() -> None:
             while not self.stop_event.is_set():
                 self.sync_cfg_event.wait(timeout=15)
@@ -1205,6 +1308,10 @@ def make_handler(engine: SyncHostEngine, host_token: str, port: int):
                             print(f"[SyncHost] 推送前刷新校方数据失败，继续推送缓存: {e}", file=sys.stderr)
                     res = engine.push_to_gist()
                     return self._json({**res, "refreshed": refreshed})
+                if path == "/api/gist/push-student":
+                    return self._json(engine.push_student_to_gist(str(body.get("studentId") or "")))
+                if path == "/api/gist/cleanup-att":
+                    return self._json(engine.cleanup_gist_attachments())
                 if path == "/api/gist/clear":
                     return self._json(engine.clear_gist_config())
                 if path in ("/leaves/sync", "/api/leaves/sync"):
