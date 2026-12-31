@@ -694,12 +694,13 @@
         </div>
         <div class="flat-card" data-settings-group="leaveSync">
           <div class="card-title-row">
-            <div class="card-title">同步状态与自动策略</div>
+            <div class="card-title">① 工作电脑同步主机（核心）</div>
             <button type="button" class="flat-btn sm" onclick="refreshLeaveBridgeStatus()">刷新状态</button>
           </div>
-          <div id="leaveBridgeStatusBox" style="margin-top:8px;display:flex;flex-direction:column;gap:10px;font-size:12.5px;color:var(--text-sub);">
+          <div class="card-desc">双击运行「启动请销假自动同步.bat」，点下方按钮打开托管窗口登录一次并<strong>最小化挂后台</strong>，即可稳定绕过校方防火墙、自动定时拉取、预览附件并支持手机审批。</div>
+          <div id="leaveBridgeStatusBox" style="margin-top:8px;display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:var(--text-sub);">
             <div id="leaveBridgeStatusText">正在检测同步状态...</div>
-            <div id="leaveAutoScheduleRow" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border);padding-top:10px;">
+            <div id="leaveAutoScheduleRow" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border);padding-top:8px;">
               <span id="leaveAutoScheduleText" style="flex:1;min-width:140px;">每 10 分钟心跳保活 · 每 6 小时自动同步</span>
               <div style="display:flex;align-items:center;gap:6px;">
                 <select id="leaveAutoSyncMinSel" class="flat-select" style="width:auto;padding:4px 8px;font-size:12px;" onchange="changeLeaveAutoSyncPreset(this.value)">
@@ -720,57 +721,33 @@
                 </div>
               </div>
             </div>
-            <div id="leaveCryptoStatusBox" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border);padding-top:10px;">
-              <span id="leaveCryptoStatusText">本机未保存加密会话</span>
-              <button type="button" class="flat-btn danger sm" id="btnClearEncryptedLeaveAuth" style="display:none;" onclick="clearEncryptedLeaveCredentials()">清除会话</button>
-            </div>
           </div>
-          <div id="leaveGwTestResult" style="margin-top:8px;font-size:12px;color:var(--text-sub);line-height:1.6;"></div>
+          <div id="leaveGwTestResult" style="margin-top:8px;font-size:12px;color:var(--text-sub);line-height:1.5;"></div>
           <pre id="leaveSyncLogBox" style="display:none;margin:8px 0 0;padding:8px 10px;max-height:160px;overflow-y:auto;background:var(--bg);border:1px solid var(--border);border-radius:6px;font-size:11px;line-height:1.45;color:var(--text-sub);white-space:pre-wrap;word-break:break-all;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;"></pre>
           <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
-            <button class="flat-btn primary sm" id="btnBridgeSyncAll" onclick="triggerAutoLeaveSync(false, true)">立即手动同步</button>
-            <button class="flat-btn sm" onclick="purgeAllExpiredCaches()">清除过期缓存</button>
+            <button type="button" class="flat-btn primary sm" onclick="bridgeOpenSchoolLogin(false)">打开托管登录窗口</button>
+            <button type="button" class="flat-btn sm" id="btnBridgeSyncAll" onclick="triggerAutoLeaveSync(false, true)">立即拉取并同步</button>
+          </div>
+          <div id="leaveHostTokenRow" style="display:none;flex-direction:column;gap:8px;margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+            <div style="display:flex;gap:8px;">
+              <input id="leaveHostTokenInput" type="password" class="leave-input" style="flex:1;" placeholder="手机 Tailscale 直连：粘贴工作电脑专属口令">
+              <button type="button" class="flat-btn primary sm" style="flex-shrink:0;" onclick="saveHostAccessToken()">保存</button>
+            </div>
           </div>
           <input id="leaveEmapEntryUrl" type="hidden">
         </div>
         <div class="flat-card" data-settings-group="leaveSync">
           <div class="card-title-row">
-            <div class="card-title">方式一：油猴插件（电脑主浏览器）</div>
-          </div>
-          <div class="card-desc">直接复用主浏览器校方登录态，单次大分页拉取全量请假/销假记录并支持在线预览附件，无需打开黑框。</div>
-          <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px;">
-            <a class="flat-btn sm" href="./stuphoto-leave-sync.user.js" target="_blank" rel="noopener">安装 / 更新脚本 (v1.1.1)</a>
-            <button class="flat-btn sm" onclick="openSchoolLoginNoReferer()">新标签页打开校方页</button>
-          </div>
-        </div>
-        <div class="flat-card" data-settings-group="leaveSync">
-          <div class="card-title-row">
-            <div class="card-title">方式二：工作电脑主机（Tailscale / 局域网）</div>
-          </div>
-          <div class="card-desc">在工作电脑运行「启动请销假自动同步.bat」，使用独立托管窗口登录一次即可自动抓取并加密保存 Cookie（含 HttpOnly），无需再依赖油猴插件。手机通过 Tailscale 链接直连即可秒看原图附件与一键审批。</div>
-          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:10px;">
-            <button type="button" class="flat-btn primary sm" onclick="bridgeOpenSchoolLogin(false)">打开独立托管登录窗口</button>
-            <button type="button" class="flat-btn danger sm" onclick="bridgeOpenSchoolLogin(true)">清缓存重登</button>
-          </div>
-          <div id="leaveHostTokenRow" style="display:none;flex-direction:column;gap:8px;margin-top:10px;">
-            <div style="display:flex;gap:8px;">
-              <input id="leaveHostTokenInput" type="password" class="leave-input" style="flex:1;" placeholder="粘贴工作电脑窗口显示的专属口令">
-              <button type="button" class="flat-btn primary sm" style="flex-shrink:0;" onclick="saveHostAccessToken()">保存并同步</button>
-            </div>
-          </div>
-        </div>
-        <div class="flat-card" data-settings-group="leaveSync">
-          <div class="card-title-row">
-            <div class="card-title">方式三：私有 GitHub Gist 加密同步</div>
+            <div class="card-title">② 手机 5G 远程同步（私有 Gist）</div>
             <span id="gistSyncBadge" style="font-size:11.5px;color:var(--text-muted);">未配置</span>
           </div>
-          <div class="card-desc">工作电脑将记录用 AES-256-GCM 加密后推送到您的私有 Gist，手机 5G 无需 Tailscale 或 VPN 即可随时手动/自动拉取解密。</div>
+          <div class="card-desc">工作电脑拉取后自动 AES-256-GCM 加密推送，手机 5G 无需 Tailscale 即可拉取名单或远程触发电脑刷新。</div>
           <div style="display:flex;flex-direction:column;gap:8px;margin-top:10px;">
             <input id="gistIdInput" class="leave-input" placeholder="私有 Gist ID 或完整链接">
             <input id="gistTokenInput" type="password" class="leave-input" placeholder="GitHub Token（仅需勾选 gist 权限）">
-            <input id="gistPassphraseInput" type="password" class="leave-input" placeholder="端到端加密口令（至少 4 位，两端须一致）">
+            <input id="gistPassphraseInput" type="password" class="leave-input" placeholder="端到端加密口令（两端一致，建议 12 位以上）">
             <label class="toggle-row" style="border-top:none;padding:2px 0;">
-              <span>工作电脑同步后自动加密推送到 Gist</span>
+              <span>电脑拉取后自动加密推送到 Gist</span>
               <input type="checkbox" id="gistAutoPushChk" checked>
             </label>
           </div>
@@ -785,20 +762,32 @@
             <button type="button" style="background:none;border:none;padding:0;color:var(--text-sub);font-size:11.5px;cursor:pointer;text-decoration:underline;" onclick="cleanupGistOldAttachments()">清理 Gist 附件</button>
           </div>
         </div>
-        <div class="flat-card" data-settings-group="leaveSync">
-          <div class="card-title-row">
-            <div class="card-title">方式四：离线导入与维护</div>
+        <details class="flat-card" data-settings-group="leaveSync">
+          <summary style="cursor:pointer;font-size:13.5px;font-weight:700;color:var(--text-main);list-style:none;display:flex;justify-content:space-between;align-items:center;">
+            <span>③ 高级与备用工具（油猴 / 离线导入 / 缓存维护）</span>
+            <span style="font-size:11.5px;font-weight:500;color:var(--text-muted);">展开</span>
+          </summary>
+          <div style="margin-top:10px;display:flex;flex-direction:column;gap:10px;">
+            <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;">
+              <a class="flat-btn sm" href="./stuphoto-leave-sync.user.js" target="_blank" rel="noopener">油猴脚本 (v1.1.1)</a>
+              <button type="button" class="flat-btn sm" onclick="openSchoolLoginNoReferer()">新标签页开校方</button>
+              <button type="button" class="flat-btn sm" onclick="bridgeOpenSchoolLogin(true)">清托管缓存重登</button>
+              <button type="button" class="flat-btn sm" onclick="purgeAllExpiredCaches()">清除过期缓存</button>
+            </div>
+            <div id="leaveCryptoStatusBox" style="display:flex;justify-content:space-between;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border);padding-top:8px;">
+              <span id="leaveCryptoStatusText">本机未保存加密会话</span>
+              <button type="button" class="flat-btn danger sm" id="btnClearEncryptedLeaveAuth" style="display:none;" onclick="clearEncryptedLeaveCredentials()">清除会话</button>
+            </div>
+            <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;border-top:1px solid var(--border);padding-top:8px;">
+              <label class="flat-btn sm" style="cursor:pointer;">
+                <span>导入文件</span>
+                <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
+              </label>
+              <button type="button" class="flat-btn sm" onclick="exportLeaveRecordsJson()">导出记录</button>
+              <button type="button" class="flat-btn danger sm" onclick="clearAllLeaveRecords()">清空记录</button>
+            </div>
           </div>
-          <div class="card-desc">仅维护本地请销假记录；支持离线导入 CSV / JSON 或导出备份。</div>
-          <div style="display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:10px;">
-            <label class="flat-btn sm" style="cursor:pointer;">
-              <span>导入文件</span>
-              <input type="file" accept=".csv,.json,text/csv,application/json" style="display:none;" onchange="handleImportLeaveFile(event)">
-            </label>
-            <button class="flat-btn sm" onclick="exportLeaveRecordsJson()">导出记录</button>
-            <button class="flat-btn danger sm" onclick="clearAllLeaveRecords()">清空记录</button>
-          </div>
-        </div>
+        </details>
         <div class="flat-card" data-settings-group="backup">
           <div class="card-title-row">
             <div class="card-title">学习记录缓存导出与导入</div>
@@ -1219,6 +1208,6 @@
     </div>
   </div>
   <div class="toast-box" id="toastBox"></div>
-  <script src="app.js?v=0.0.4-r11"></script>
+  <script src="app.js?v=0.0.4-r12"></script>
 </body>
 </html>

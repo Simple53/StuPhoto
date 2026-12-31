@@ -230,8 +230,12 @@ def cdp_call(ws_url: str, method: str, params: dict[str, Any] | None = None, tim
         frame.extend(mk)
         frame.extend(bytes(b ^ mk[i % 4] for i, b in enumerate(payload)))
         sock.sendall(bytes(frame))
+        frag_buf = bytearray()
+        frag_op = 0
         while True:
             b1, b2 = _recv_exact(sock, 2)
+            fin = b1 & 0x80
+            op = b1 & 0x0F
             ln = b2 & 0x7F
             if ln == 126:
                 ln = struct.unpack("!H", _recv_exact(sock, 2))[0]
@@ -241,10 +245,17 @@ def cdp_call(ws_url: str, method: str, params: dict[str, Any] | None = None, tim
             data = _recv_exact(sock, ln)
             if m:
                 data = bytes(b ^ m[i % 4] for i, b in enumerate(data))
-            if (b1 & 0x0F) == 0x08:
+            if op == 0x08:
                 raise ConnectionError("CDP closed")
-            if (b1 & 0x0F) in (1, 2):
-                msg = json.loads(data.decode("utf-8"))
+            if op in (1, 2):
+                frag_op = op
+                frag_buf = bytearray(data)
+            elif op == 0x00 and frag_op:
+                frag_buf.extend(data)
+            if fin and frag_op:
+                msg = json.loads(bytes(frag_buf).decode("utf-8"))
+                frag_buf.clear()
+                frag_op = 0
                 if msg.get("id") == 1:
                     return msg
     finally:
@@ -332,6 +343,7 @@ class SyncHostEngine:
     def __init__(self, heartbeat_min: int = DEFAULT_HEARTBEAT_MIN, sync_hours: float = DEFAULT_SYNC_HOURS) -> None:
         self.lock = threading.Lock()
         self.sync_lock = threading.Lock()
+        self.cdp_lock = threading.Lock()
         self.stop_event = threading.Event()
         self.heartbeat_min = max(1, heartbeat_min)
         self.sync_hours = max(0.0, sync_hours)
@@ -616,7 +628,7 @@ class SyncHostEngine:
         # 优先处理远程刷新指令：重新拉取校方最新数据并推送到 Gist
         if want_sync:
             _log("收到手机端远程同步指令，开始刷新校方数据并推送 Gist...")
-            if self.cookies:
+            if self.is_browser_running() or self.cookies:
                 try:
                     self.sync_leaves(force=True)
                 except Exception as e:
@@ -626,7 +638,7 @@ class SyncHostEngine:
                     except Exception:
                         pass
             else:
-                _log("提示：当前主机无校方 Cookie，直接推送现有缓存到 Gist")
+                _log("提示：托管登录窗口未打开且无有效会话，先推送现有缓存到 Gist")
                 try:
                     self.push_to_gist()
                 except Exception:
@@ -722,7 +734,78 @@ class SyncHostEngine:
                 except Exception:
                     continue
         return False
+    def _find_emap_cdp_ws(self) -> str:
+        if not self.is_browser_running():
+            return ""
+        try:
+            with urllib.request.urlopen(f"http://127.0.0.1:{self.cdp_port}/json/list", timeout=2.0) as r:
+                targets = json.loads(r.read().decode("utf-8"))
+            for t in targets:
+                if t.get("type") == "page" and EMAP_HOST in str(t.get("url", "")) and t.get("webSocketDebuggerUrl"):
+                    return str(t["webSocketDebuggerUrl"])
+        except Exception:
+            pass
+        return ""
+    def _cdp_fetch_emap(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        ws = self._find_emap_cdp_ws()
+        if not ws:
+            raise PermissionError("LOGIN_REQUIRED")
+        body_str = urllib.parse.urlencode(params)
+        expr = (
+            "(async () => {"
+            f"const r = await fetch({json.dumps(EMAP_ORIGIN + path)}, {{"
+            "method: 'POST', credentials: 'include',"
+            "headers: {'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8','X-Requested-With':'XMLHttpRequest','Accept':'application/json, text/javascript, */*; q=0.01'},"
+            f"body: {json.dumps(body_str)}"
+            "});"
+            "const ct = r.headers.get('content-type') || '';"
+            "const txt = await r.text();"
+            "return {status: r.status, url: r.url || '', ct, txt};"
+            "})()"
+        )
+        with self.cdp_lock:
+            res = cdp_call(ws, "Runtime.evaluate", {"expression": expr, "awaitPromise": True, "returnByValue": True}, timeout=30.0)
+        val = (res.get("result") or {}).get("result", {}).get("value")
+        if not isinstance(val, dict):
+            raise RuntimeError("托管浏览器执行请求无响应")
+        status = int(val.get("status") or 0)
+        url = str(val.get("url") or "")
+        ct = str(val.get("ct") or "").lower()
+        txt = str(val.get("txt") or "")
+        if status in (302, 401, 403) or "authserver" in url or "json" not in ct:
+            raise PermissionError("LOGIN_REQUIRED")
+        if status >= 400:
+            raise RuntimeError(f"EMAP HTTP {status}")
+        return json.loads(txt)
+    def _cdp_download_attachment(self, file_id: str) -> tuple[bytes, str]:
+        ws = self._find_emap_cdp_ws()
+        if not ws:
+            raise PermissionError("LOGIN_REQUIRED")
+        fid = re.sub(r"[^A-Za-z0-9_\-]", "", str(file_id or ""))
+        if not fid:
+            raise ValueError("附件 ID 无效")
+        url = f"{EMAP_ORIGIN}/qljfw/sys/emapcomponent/file/getAttachmentFile/{fid}.do?callerApp={EMAP_APP}"
+        expr = (
+            "(async () => {"
+            f"const r = await fetch({json.dumps(url)}, {{method:'GET', credentials:'include'}});"
+            "if (!r.ok || (r.url || '').includes('authserver')) return {err: 'LOGIN_REQUIRED', status: r.status};"
+            "const ct = r.headers.get('content-type') || 'application/octet-stream';"
+            "const buf = new Uint8Array(await r.arrayBuffer());"
+            "let bin = ''; const ch = 0x8000;"
+            "for (let i = 0; i < buf.length; i += ch) bin += String.fromCharCode.apply(null, buf.subarray(i, i + ch));"
+            "return {ct, b64: btoa(bin)};"
+            "})()"
+        )
+        with self.cdp_lock:
+            res = cdp_call(ws, "Runtime.evaluate", {"expression": expr, "awaitPromise": True, "returnByValue": True}, timeout=30.0)
+        val = (res.get("result") or {}).get("result", {}).get("value")
+        if not isinstance(val, dict) or val.get("err"):
+            raise PermissionError("LOGIN_REQUIRED")
+        return base64.b64decode(val.get("b64") or ""), str(val.get("ct") or "application/octet-stream")
     def post_emap(self, path: str, params: dict[str, Any]) -> dict[str, Any]:
+        # 优先通过独立托管 Edge 浏览器原生 fetch 执行（天然通过校方 WAF，彻底杜绝 HTTP 412）
+        if self.is_browser_running() and self._find_emap_cdp_ws():
+            return self._cdp_fetch_emap(path, params)
         if not self.cookies:
             raise PermissionError("LOGIN_REQUIRED")
         req = urllib.request.Request(
@@ -747,6 +830,8 @@ class SyncHostEngine:
                     raise PermissionError("LOGIN_REQUIRED")
                 return json.loads(raw)
         except urllib.error.HTTPError as e:
+            if e.code == 412:
+                raise PermissionError("校方安全校验要求托管浏览器在线（HTTP 412），请点「打开托管登录窗口」并最小化保持运行") from e
             if e.code in (302, 401, 403):
                 raise PermissionError("LOGIN_REQUIRED")
             raise RuntimeError(f"EMAP HTTP {e.code}") from e
@@ -754,7 +839,7 @@ class SyncHostEngine:
         if allow_cdp and self.is_browser_running():
             self.harvest_cdp_cookies()
         ok = False
-        if self.cookies:
+        if self.is_browser_running() or self.cookies:
             try:
                 res = self.post_emap(
                     "/qljfw/sys/emapflow/*default/index/queryUserTasks.do",
@@ -794,8 +879,8 @@ class SyncHostEngine:
                 SESSION_FILE.unlink(missing_ok=True)
                 shutil.rmtree(PROFILE_DIR, ignore_errors=True)
                 _log("已清空独立托管浏览器缓存，准备打开全新登录窗口")
-            if self.probe_session(allow_cdp=True):
-                return {"ok": True, "loggedIn": True, "message": "校方登录态有效，可直接同步"}
+            if self.is_browser_running() and self.probe_session(allow_cdp=True):
+                return {"ok": True, "loggedIn": True, "browserRunning": True, "message": "托管浏览器在线且登录有效，最小化保持运行即可"}
             if self.is_browser_running():
                 return {"ok": True, "loggedIn": False, "browserRunning": True, "message": "校方登录窗口已打开，请完成登录后回到本页"}
             exe = find_browser()
@@ -995,7 +1080,7 @@ class SyncHostEngine:
             return {"records": records, "meta": self.cached_meta}
 
     def list_attachments(self, tokens: list[str]) -> list[dict[str, Any]]:
-        if not self.cookies:
+        if not (self.is_browser_running() or self.cookies):
             raise PermissionError("LOGIN_REQUIRED")
         items_out: list[dict[str, Any]] = []
         seen: set[str] = set()
@@ -1028,7 +1113,7 @@ class SyncHostEngine:
         return items_out
 
     def approve_leave(self, record_id: str, comment: str = "同意") -> dict[str, Any]:
-        if not self.cookies:
+        if not (self.is_browser_running() or self.cookies):
             raise PermissionError("LOGIN_REQUIRED")
         target = next((r for r in self.cached_records if r.get("id") == record_id or r.get("rawWid") == record_id), None)
         if not target:
@@ -1092,6 +1177,8 @@ class SyncHostEngine:
         return {"ok": True, "message": "审核通过", "recordId": target.get("id")}
 
     def download_attachment(self, file_id: str) -> tuple[bytes, str]:
+        if self.is_browser_running() and self._find_emap_cdp_ws():
+            return self._cdp_download_attachment(file_id)
         if not self.cookies:
             raise PermissionError("LOGIN_REQUIRED")
         fid = re.sub(r"[^A-Za-z0-9_\-]", "", str(file_id or ""))
@@ -1393,7 +1480,7 @@ def make_handler(engine: SyncHostEngine, host_token: str, port: int):
                     return self._json(engine.save_gist_config(str(body.get("gistId") or ""), str(body.get("token") or ""), str(body.get("passphrase") or ""), bool(body.get("autoPush", True))))
                 if path == "/api/gist/push":
                     refreshed = False
-                    if body.get("forceSync", True) and engine.cookies:
+                    if body.get("forceSync", True) and (engine.is_browser_running() or engine.cookies):
                         try:
                             engine.sync_leaves(force=True)
                             refreshed = True
