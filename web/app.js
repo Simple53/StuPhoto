@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r12';
+  const BUILD_REVISION = '0.0.4-r13';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -3445,13 +3445,14 @@
         const cacheInfo = d.cachedCount ? ` · 缓存 ${d.cachedCount} 条` : '';
         if (el) {
           if (d.browserRunning && d.loggedIn) {
-            el.innerHTML = `<span style="color:var(--correct);font-weight:600;">● 托管窗口在线 · 已登录</span>（${hbInfo}${cacheInfo}，最小化即可）`;
+            const modeLbl = d.browserHeadless ? '后台无窗口托管在线' : '托管窗口在线';
+            el.innerHTML = `<span style="color:var(--correct);font-weight:600;">● ${modeLbl} · 已登录</span>（${hbInfo}${cacheInfo}）`;
           } else if (d.loggedIn) {
             el.innerHTML = `<span style="color:var(--correct);font-weight:600;">● 同步主机在线 · 已登录</span>（${hbInfo}${cacheInfo}）`;
           } else if (d.browserRunning) {
-            el.innerHTML = `<span style="color:var(--warn);font-weight:600;">● 托管窗口已打开 · 等待登录</span>`;
+            el.innerHTML = `<span style="color:var(--warn);font-weight:600;">● 托管登录窗口已打开 · 等待登录</span>（登录后自动隐藏至后台）`;
           } else {
-            el.innerHTML = `<span style="color:var(--warn);font-weight:600;">● 同步主机在线 · 托管窗口未开启</span>（点下方「打开托管登录窗口」并最小化即可）`;
+            el.innerHTML = `<span style="color:var(--warn);font-weight:600;">● 同步主机在线 · 待首次登录</span>（点下方「打开托管登录窗口」登录后自动转后台运行）`;
           }
         }
         const schedEl = document.getElementById('leaveAutoScheduleText');

@@ -354,6 +354,7 @@ class SyncHostEngine:
         self.remember = True
         self.cdp_port: int | None = None
         self.browser_proc: subprocess.Popen[Any] | None = None
+        self.browser_headless: bool = False
         self.temp_dir: str | None = None
         self.logged_in = False
         self.session_expired = False
@@ -684,16 +685,73 @@ class SyncHostEngine:
     def is_browser_running(self) -> bool:
         return bool(self.browser_proc and self.browser_proc.poll() is None and self.cdp_port)
     def _close_browser(self) -> None:
-        proc, self.browser_proc, self.cdp_port = self.browser_proc, None, None
+        proc, self.browser_proc, self.cdp_port, self.browser_headless = self.browser_proc, None, None, False
         if proc and proc.poll() is None:
             try:
                 proc.terminate()
-                proc.wait(timeout=2)
+                proc.wait(timeout=3)
             except Exception:
                 proc.kill()
         if self.temp_dir:
             shutil.rmtree(self.temp_dir, ignore_errors=True)
             self.temp_dir = None
+    def _launch_browser(self, headless: bool = False) -> bool:
+        exe = find_browser()
+        if not exe:
+            raise RuntimeError("未找到本机 Edge / Chrome")
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = int(s.getsockname()[1])
+        PROFILE_DIR.mkdir(parents=True, exist_ok=True)
+        args = [
+            exe,
+            f"--remote-debugging-port={port}",
+            f"--user-data-dir={PROFILE_DIR}",
+            "--disable-extensions",
+            "--disable-sync",
+            "--disable-default-apps",
+            "--disable-component-extensions-with-background-pages",
+            "--no-first-run",
+            "--no-default-browser-check",
+            "--no-pings",
+        ]
+        if headless:
+            args.extend(["--headless=new", "--disable-gpu"])
+        args.append(self.entry_url)
+        cflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if headless else 0
+        self.cdp_port = port
+        self.browser_headless = headless
+        self.temp_dir = None
+        self.browser_proc = subprocess.Popen(
+            args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            creationflags=cflags,
+        )
+        for _ in range(32):
+            time.sleep(0.25)
+            if self.browser_proc.poll() is not None:
+                return False
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list", timeout=1.5) as r:
+                    if json.loads(r.read().decode("utf-8")):
+                        return True
+            except Exception:
+                pass
+        return self.is_browser_running()
+    def switch_to_headless_background(self) -> bool:
+        with self.lock:
+            self._close_browser()
+            time.sleep(0.8)
+            ok = self._launch_browser(headless=True)
+        if not ok:
+            return False
+        for _ in range(20):
+            time.sleep(0.5)
+            if self._find_emap_cdp_ws():
+                break
+        _log("已自动关闭可见窗口并切入后台无窗口托管模式（无任务栏图标，不会被误关）")
+        return True
     def harvest_cdp_cookies(self) -> bool:
         if not self.cdp_port:
             return False
@@ -880,48 +938,31 @@ class SyncHostEngine:
                 shutil.rmtree(PROFILE_DIR, ignore_errors=True)
                 _log("已清空独立托管浏览器缓存，准备打开全新登录窗口")
             if self.is_browser_running() and self.probe_session(allow_cdp=True):
-                return {"ok": True, "loggedIn": True, "browserRunning": True, "message": "托管浏览器在线且登录有效，最小化保持运行即可"}
-            if self.is_browser_running():
-                return {"ok": True, "loggedIn": False, "browserRunning": True, "message": "校方登录窗口已打开，请完成登录后回到本页"}
-            exe = find_browser()
-            if not exe:
-                raise RuntimeError("未找到本机 Edge / Chrome")
-            with socket.socket() as s:
-                s.bind(("127.0.0.1", 0))
-                self.cdp_port = int(s.getsockname()[1])
-            PROFILE_DIR.mkdir(parents=True, exist_ok=True)
-            self.temp_dir = None
-            _log(f"正在打开独立托管登录窗口 (CDP 端口 {self.cdp_port})...")
-            self.browser_proc = subprocess.Popen(
-                [
-                    exe,
-                    f"--remote-debugging-port={self.cdp_port}",
-                    f"--user-data-dir={PROFILE_DIR}",
-                    "--disable-extensions",
-                    "--disable-sync",
-                    "--disable-default-apps",
-                    "--disable-component-extensions-with-background-pages",
-                    "--no-first-run",
-                    "--no-default-browser-check",
-                    "--no-pings",
-                    self.entry_url,
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+                return {"ok": True, "loggedIn": True, "browserRunning": True, "browserHeadless": self.browser_headless, "message": "后台静默托管浏览器在线且登录有效"}
+            if self.is_browser_running() and not self.browser_headless:
+                return {"ok": True, "loggedIn": False, "browserRunning": True, "message": "校方登录窗口已打开，请完成登录后它会自动隐藏到后台"}
+            if self.is_browser_running() and self.browser_headless:
+                self._close_browser()
+                time.sleep(0.6)
+            _log("正在打开独立托管登录窗口（登录成功后将自动隐藏至后台无窗口运行）...")
+            self._launch_browser(headless=False)
         def _watch() -> None:
             end = time.time() + 600
-            while time.time() < end and self.is_browser_running() and not self.stop_event.is_set():
+            while time.time() < end and self.is_browser_running() and not self.browser_headless and not self.stop_event.is_set():
                 time.sleep(1.5)
                 if self.harvest_cdp_cookies() and self.probe_session(allow_cdp=False):
-                    _log(f"校方登录成功，已捕获 {len(self.cookies)} 个 Cookie 并加密持久化，启动后台同步")
+                    _log(f"校方登录成功，已捕获 {len(self.cookies)} 个 Cookie 并加密持久化")
                     try:
                         self.sync_leaves(force=True)
                     except Exception:
                         pass
+                    try:
+                        self.switch_to_headless_background()
+                    except Exception as e:
+                        _log(f"切换后台无窗口模式失败（保留当前窗口运行）: {e}")
                     break
         threading.Thread(target=_watch, daemon=True).start()
-        return {"ok": True, "loggedIn": False, "browserRunning": True, "message": "已打开校方登录窗口，登录后将自动接管并开始定时同步"}
+        return {"ok": True, "loggedIn": False, "browserRunning": True, "message": "已打开校方登录窗口，登录成功后将自动关闭窗口并转入后台无窗口运行"}
     def set_cookie(self, cookie_str: str, remember: bool = True) -> dict[str, Any]:
         with self.lock:
             self.remember = bool(remember)
@@ -1279,6 +1320,7 @@ class SyncHostEngine:
             "loggedIn": self.logged_in,
             "sessionExpired": self.session_expired,
             "browserRunning": self.is_browser_running(),
+            "browserHeadless": self.browser_headless,
             "hasEncryptedSession": SESSION_FILE.is_file(),
             "heartbeatMin": self.heartbeat_min,
             "heartbeatCount": self.heartbeat_count,
@@ -1295,8 +1337,20 @@ class SyncHostEngine:
         }
     def start_background_daemons(self) -> None:
         def _hb_loop() -> None:
-            if self.cookies:
-                self.probe_session(allow_cdp=False, is_heartbeat=True)
+            # 启动时若本地已有托管登录档案，自动以无窗口后台模式拉起真实浏览器保活
+            if PROFILE_DIR.is_dir() and not self.is_browser_running():
+                try:
+                    _log("检测到已保存的托管浏览器档案，正在启动后台无窗口托管浏览器...")
+                    if self._launch_browser(headless=True):
+                        for _ in range(16):
+                            time.sleep(0.5)
+                            if self._find_emap_cdp_ws():
+                                break
+                except Exception as e:
+                    _log(f"启动后台无窗口托管浏览器失败: {e}")
+            if self.is_browser_running() or self.cookies:
+                ok = self.probe_session(allow_cdp=True, is_heartbeat=True)
+                _log(f"启动自检心跳: {'后台无窗口托管在线 · 已登录' if ok else '需要重新登录一次'}")
             while not self.stop_event.wait(self.heartbeat_min * 60):
                 if self.cookies or self.is_browser_running():
                     ok = self.probe_session(allow_cdp=True, is_heartbeat=True)

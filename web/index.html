@@ -697,7 +697,7 @@
             <div class="card-title">① 工作电脑同步主机（核心）</div>
             <button type="button" class="flat-btn sm" onclick="refreshLeaveBridgeStatus()">刷新状态</button>
           </div>
-          <div class="card-desc">双击运行「启动请销假自动同步.bat」，点下方按钮打开托管窗口登录一次并<strong>最小化挂后台</strong>，即可稳定绕过校方防火墙、自动定时拉取、预览附件并支持手机审批。</div>
+          <div class="card-desc">双击运行「启动请销假自动同步.bat」，首次点下方按钮完成登录，成功后会<strong>自动关闭可见窗口并切入后台无窗口托管</strong>（无任务栏图标、不会被误关），重启电脑后也能自动后台保活。</div>
           <div id="leaveBridgeStatusBox" style="margin-top:8px;display:flex;flex-direction:column;gap:8px;font-size:12.5px;color:var(--text-sub);">
             <div id="leaveBridgeStatusText">正在检测同步状态...</div>
             <div id="leaveAutoScheduleRow" style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:8px;font-size:12px;border-top:1px solid var(--border);padding-top:8px;">
@@ -1208,6 +1208,6 @@
     </div>
   </div>
   <div class="toast-box" id="toastBox"></div>
-  <script src="app.js?v=0.0.4-r12"></script>
+  <script src="app.js?v=0.0.4-r13"></script>
 </body>
 </html>
