@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r7';
+  const BUILD_REVISION = '0.0.4-r8';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2038,16 +2038,17 @@
   let infoField = '__dorm';
   function setMentorFilter(v) { mentorSelected = v || 'ALL'; renderLeavePane(); }
   function setInfoField(v) { infoField = v || '__dorm'; renderLeavePane(); }
-  function findStudentExtra(student, labelRe) {
+  function findStudentExtra(student, labelRe, excludeRe = null) {
     const customList = Array.isArray(packMeta?.customFields) ? packMeta.customFields : [];
     for (const cf of customList) {
-      if (cf && labelRe.test(String(cf.label || ''))) {
+      const lbl = String(cf?.label || '');
+      if (cf && labelRe.test(lbl) && (!excludeRe || !excludeRe.test(lbl))) {
         const v = String(student[cf.key] || '').trim();
         if (v) return v;
       }
     }
     for (const [k, raw] of Object.entries(student)) {
-      if (k !== 'photo' && labelRe.test(k)) {
+      if (k !== 'photo' && labelRe.test(k) && (!excludeRe || !excludeRe.test(k))) {
         const v = String(raw || '').trim();
         if (v) return v;
       }
@@ -2055,7 +2056,13 @@
     return '';
   }
   function getStudentMentor(student) {
-    return findStudentExtra(student, /导师|辅导员|班主任|班导/) || '未登记导师';
+    return (
+      findStudentExtra(student, /^导师1姓名$/) ||
+      findStudentExtra(student, /(导师|辅导员|班主任|班导).*姓名|姓名.*(导师|辅导员|班主任|班导)/) ||
+      findStudentExtra(student, /导师|辅导员|班主任|班导/, /工号|编号|电话|手机|邮箱|id/i) ||
+      findStudentExtra(student, /导师|辅导员|班主任|班导/) ||
+      '未登记导师'
+    );
   }
   function getInfoFieldOptions() {
     const defs = getAllFieldDefs().filter(f => !['name', 'studentId'].includes(f.key)).map(f => ({ key: f.key, label: f.label }));

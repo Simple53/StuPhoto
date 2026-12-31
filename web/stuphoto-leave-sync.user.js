@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         学情考核助手 (StuPhoto) - 请销假自动同步插件
 // @namespace    https://github.com/Simple53/StuPhoto
-// @version      1.0.9
+// @version      1.1.0
 // @description  绕过浏览器跨域限制，直接复用当前主浏览器校方登录态与扩展，自动翻页拉取请假审核与销假审核全部记录并同步至工作电脑主机（支持 GitHub 自动更新）。
 // @author       Simple53
 // @match        https://simple53.github.io/StuPhoto/*
@@ -151,6 +151,20 @@
       });
     });
   }
+  async function postEmapFormWithRetry(path, params, onLog = null, retries = 3) {
+    for (let attempt = 0; attempt <= retries; attempt++) {
+      try {
+        return await postEmapForm(path, params);
+      } catch (e) {
+        const msg = String(e?.message || '');
+        const isTransient = /HTTP (412|429|502|503|504)|超时/.test(msg);
+        if (e?.code === 'LOGIN_REQUIRED' || !isTransient || attempt >= retries) throw e;
+        const waitMs = 900 * (attempt + 1);
+        try { if (onLog) onLog(`触发校方限流/临时错误 (${msg})，等待 ${Math.round(waitMs / 1000 * 10) / 10}s 后重试 (${attempt + 1}/${retries})...`); } catch (_) {}
+        await new Promise(r => setTimeout(r, waitMs));
+      }
+    }
+  }
   async function fetchPaginated(label, path, baseParams, dataKey, maxPages = 25, pageSize = 2000, onLog = null) {
     const emit = (msg) => { try { if (onLog) onLog(msg); } catch (e) {} };
     const candidates = [pageSize, 500, 100].filter((v, i, a) => v <= pageSize && a.indexOf(v) === i);
@@ -159,7 +173,7 @@
       const t1 = Date.now();
       emit(`[${label}] 请求第 1 页 (pageSize=${ps})...`);
       try {
-        firstJson = await postEmapForm(path, { ...baseParams, pageSize: String(ps), pageNumber: '1' });
+        firstJson = await postEmapFormWithRetry(path, { ...baseParams, pageSize: String(ps), pageNumber: '1' }, emit, 3);
       } catch (e) {
         if (e && e.code === 'LOGIN_REQUIRED') throw e;
         emit(`[${label}] 第 1 页 (pageSize=${ps}) 失败：${e.message || e}，尝试更小分页...`);
@@ -182,20 +196,21 @@
       const totalPages = Math.min(maxPages, Math.max(1, Math.ceil(totalSize / Math.max(1, effPs))));
       emit(`[${label}] 第 1/${totalPages} 页完成：${firstRows.length} 条 / 总计 ${totalSize} 条 (${Date.now() - t1}ms)`);
       if (allRows.length >= totalSize || firstRows.length < ps || totalPages <= 1) return allRows;
-      // 其余所有分页并发拉取（最大并发 6）
+      // 其余分页限速并发（并发=3），避免触发校方 HTTP 412 防火墙限流
       const restPages = [];
       for (let p = 2; p <= totalPages; p++) restPages.push(p);
-      emit(`[${label}] 启动并发拉取剩余 ${restPages.length} 页 (并发=6)...`);
+      emit(`[${label}] 启动拉取剩余 ${restPages.length} 页 (并发=3)...`);
       let done = 1;
       const pageTasks = restPages.map((pageNum) => async () => {
         const tp = Date.now();
-        const json = await postEmapForm(path, { ...baseParams, pageSize: String(ps), pageNumber: String(pageNum) });
+        await new Promise(r => setTimeout(r, 120));
+        const json = await postEmapFormWithRetry(path, { ...baseParams, pageSize: String(ps), pageNumber: String(pageNum) }, emit, 3);
         const rows = (String(json?.code) === '0' && Array.isArray(json?.datas?.[dataKey]?.rows)) ? json.datas[dataKey].rows : [];
         done++;
         emit(`[${label}] 第 ${pageNum}/${totalPages} 页完成 (${rows.length} 条, ${Date.now() - tp}ms, 进度 ${done}/${totalPages})`);
         return rows;
       });
-      const restRows = await runPool(pageTasks, 6);
+      const restRows = await runPool(pageTasks, 3);
       for (const arr of restRows) allRows.push(...arr);
       emit(`[${label}] 全部完成，累计 ${allRows.length} 条`);
       return allRows;
@@ -248,7 +263,7 @@
       () => fetchPaginated('销假待办', '/qljfw/sys/emapflow/*default/index/queryUserTasks.do', { taskType: 'NOTEND', nodeId: 'usertask1,usertask2,usertask3,usertask4', appName: EMAP_APP_NAME, module: 'modules', page: 'reviewxj', action: 'getCancelReviewData', '*order': '-CREATED_AT' }, 'queryUserTasks', 25, 2000, emit),
       () => fetchPaginated('销假已办', '/qljfw/sys/emapflow/*default/index/queryUserTasks.do', { taskType: 'ENDED', nodeId: 'usertask1,usertask2,usertask3,usertask4', appName: EMAP_APP_NAME, module: 'modules', page: 'reviewxj', action: 'getCancelReviewData', '*order': '-CREATED_AT' }, 'queryUserTasks', 25, 2000, emit)
     ];
-    const [ltRows, ldRows, rtRows, rdRows] = await runPool(tasks, 4);
+    const [ltRows, ldRows, rtRows, rdRows] = await runPool(tasks, 2);
     emit(`正在合并去重（请假待办 ${ltRows.length} · 请假已办 ${ldRows.length} · 销假待办 ${rtRows.length} · 销假已办 ${rdRows.length}）...`);
     const merged = new Map();
     const layers = [[ldRows, '#/review', '请假已办'], [rdRows, '#/reviewxj', '销假已办'], [ltRows, '#/review', '请假待办'], [rtRows, '#/reviewxj', '销假待办']];
