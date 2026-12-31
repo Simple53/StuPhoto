@@ -596,14 +596,34 @@ class SyncHostEngine:
             return
         _, _, pw = self._gist_creds()
         ids: list[str] = []
+        want_sync = False
         try:
             plain = decrypt_gist_envelope(json.loads(req.get("content") or "{}"), pw)
+            want_sync = bool(plain.get("sync"))
             for x in plain.get("ids") or []:
                 sid = re.sub(r"[^A-Za-z0-9_\-]", "", str(x or ""))
                 if sid and sid not in ids:
                     ids.append(sid)
         except Exception as e:
             _log(f"手机端请求队列解密失败（口令不一致？）: {e}")
+        # 优先处理远程刷新指令：重新拉取校方最新数据并推送到 Gist
+        if want_sync:
+            _log("收到手机端远程同步指令，开始刷新校方数据并推送 Gist...")
+            if self.cookies:
+                try:
+                    self.sync_leaves(force=True)
+                except Exception as e:
+                    _log(f"远程刷新校方数据失败（改为推送当前缓存）: {e}")
+                    try:
+                        self.push_to_gist()
+                    except Exception:
+                        pass
+            else:
+                _log("提示：当前主机无校方 Cookie，直接推送现有缓存到 Gist")
+                try:
+                    self.push_to_gist()
+                except Exception:
+                    pass
         if ids:
             _log(f"收到手机端附件请求: {len(ids)} 名学生，开始拉取")
         for sid in ids[:5]:
@@ -611,7 +631,11 @@ class SyncHostEngine:
                 self.push_student_to_gist(sid)
             except Exception as e:
                 _log(f"处理附件请求失败: {e}")
-        self._gist_patch({GIST_REQ_FILENAME: None}, set(files.keys()))
+        # 重新读取现有文件后删除请求队列，避免刚推送完覆盖状态
+        try:
+            self._gist_patch({GIST_REQ_FILENAME: None}, self._gist_existing())
+        except Exception:
+            pass
         self._gist_etag = ""
     def cleanup_gist_attachments(self) -> dict[str, Any]:
         existing = self._gist_existing()

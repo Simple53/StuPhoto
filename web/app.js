@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r8';
+  const BUILD_REVISION = '0.0.4-r9';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -2839,9 +2839,75 @@
       return false;
     }
   }
+  async function requestRemoteGistSync(isSilent = false) {
+    const resEl = document.getElementById('gistSyncResult');
+    const gid = parseGistIdClient(gistConfig.gistId || document.getElementById('gistIdInput')?.value);
+    const tok = String(gistConfig.token || document.getElementById('gistTokenInput')?.value || '').trim();
+    const pw = String(gistConfig.passphrase || document.getElementById('gistPassphraseInput')?.value || '').trim();
+    if (!gid || !pw) {
+      if (!isSilent) showToast('请先填写 Gist ID 与加密口令');
+      return false;
+    }
+    if (!tok) {
+      // 无 Token 时直接拉取当前 Gist
+      return await pullFromPrivateGist(isSilent);
+    }
+    if (!isSilent) showToast('已通知工作电脑拉取最新数据并推送 Gist...', 2800);
+    if (resEl && !isSilent) resEl.innerHTML = `<span style="color:var(--primary);">正在通知工作电脑拉取最新校方数据并推送 Gist...</span>`;
+    try {
+      const filesBefore = await fetchGistFiles(gid, tok);
+      const baseUpdatedAt = filesBefore['stuphoto_leaves.enc.json']
+        ? ((await readGistFileEnv(filesBefore['stuphoto_leaves.enc.json'])).updatedAt || '')
+        : '';
+      const env = await encryptGistJson({ sync: true, ids: [], at: Date.now() }, pw);
+      const pResp = await fetchWithRetry(`https://api.github.com/gists/${encodeURIComponent(gid)}`, {
+        method: 'PATCH',
+        headers: gistHeaders(tok, true),
+        body: JSON.stringify({ files: { [GIST_REQ_FILE]: { content: JSON.stringify(env) } } })
+      }, 20000, 1);
+      if (!pResp.ok) throw new Error(`HTTP ${pResp.status}（请确认 Token 含 gist 权限）`);
+      for (let i = 1; i <= 10; i++) {
+        if (resEl && !isSilent) resEl.innerHTML = `<span style="color:var(--primary);">已发送远程同步指令，等待工作电脑推送（${i * 4}s）...</span>`;
+        await new Promise(r => setTimeout(r, 4000));
+        try {
+          const curFiles = await fetchGistFiles(gid, tok);
+          if (curFiles['stuphoto_leaves.enc.json']) {
+            const curEnv = await readGistFileEnv(curFiles['stuphoto_leaves.enc.json']);
+            if ((curEnv.updatedAt || '') && curEnv.updatedAt !== baseUpdatedAt) {
+              return await pullFromPrivateGist(isSilent);
+            }
+          }
+        } catch (e) {}
+      }
+      // 超时仍未检测到工作电脑回推，兜底拉取当前 Gist 最新内容
+      const pulled = await pullFromPrivateGist(true);
+      const tip = pulled ? '暂未等到工作电脑回推（请确认电脑端 bat 在运行），已先拉取现有 Gist 数据' : '暂未等到工作电脑回推，请确认电脑端已运行「启动请销假自动同步.bat」';
+      if (resEl && !isSilent) resEl.innerHTML = `<span style="color:var(--warn);">${escapeHtml(tip)}</span>`;
+      if (!isSilent) showToast(tip, 3200);
+      return pulled;
+    } catch (err) {
+      // 发送指令失败则直接尝试拉取当前 Gist
+      const pulled = await pullFromPrivateGist(isSilent);
+      if (!pulled && resEl && !isSilent) {
+        resEl.innerHTML = `<span style="color:var(--wrong);">远程同步指令失败：${escapeHtml(err.message || err)}</span>`;
+      }
+      return pulled;
+    }
+  }
   async function pushBridgeToGistManual() {
     const resEl = document.getElementById('gistSyncResult');
-    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在通知工作电脑拉取最新校方数据并加密推送到私有 Gist...</span>`;
+    if (resEl) resEl.innerHTML = `<span style="color:var(--primary);">正在检查同步主机并触发拉取推送...</span>`;
+    // 1. 优先检测本机/Tailscale 同步主机是否在线（工作电脑端直接毫秒级触发）
+    let bridgeOnline = false;
+    try {
+      const h = await bridgeFetch('/health', { timeoutMs: 1800 });
+      bridgeOnline = Boolean(h.ok && h.data && h.data.ok);
+    } catch (e) {}
+    if (!bridgeOnline) {
+      // 2. 手机端无直连主机时，自动走 Gist 加密指令队列通知工作电脑，彻底杜绝 Failed to fetch
+      await requestRemoteGistSync(false);
+      return;
+    }
     try {
       await ensureLocalBridgeBootstrap();
       const gid = parseGistIdClient(document.getElementById('gistIdInput')?.value || gistConfig.gistId);
@@ -3493,9 +3559,13 @@
     }
   }
   async function triggerAutoLeaveSync(isSilent = false, force = false) {
-    // 1. 若已配置私有 GitHub Gist，一键同步直接绑定 Gist 拉取解密（手机/电脑统一秒速同步）
+    // 1. 若已配置私有 GitHub Gist：一键同步直接先拉取当前最新，若含 Token 且非静默同时通知工作电脑刷新推送
     if (gistConfig && gistConfig.gistId && gistConfig.passphrase) {
-      await pullFromPrivateGist(isSilent);
+      if (!isSilent && gistConfig.token) {
+        await requestRemoteGistSync(false);
+      } else {
+        await pullFromPrivateGist(isSilent);
+      }
       return;
     }
     // 2. 否则尝试工作电脑私人同步主机
