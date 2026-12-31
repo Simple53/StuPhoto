@@ -845,9 +845,15 @@ class SyncHostEngine:
                 parsed = {"_WEU": cookie_str.strip()}
             if not parsed:
                 raise ValueError("Cookie 不能为空")
+            prev_cookies = dict(self.cookies)
+            prev_logged_in = self.logged_in
+            prev_expired = self.session_expired
             self.cookies = parsed
             if not self.probe_session(allow_cdp=False):
-                self.cookies = {}
+                # 关键修复：新 Cookie 验证失败时恢复原有有效会话，绝不清空已保存的 DPAPI Cookie
+                self.cookies = prev_cookies
+                self.logged_in = prev_logged_in
+                self.session_expired = prev_expired
                 raise PermissionError("Cookie 无效或已过期")
             return {"ok": True, "loggedIn": True, "message": "Cookie 验证通过并已加密保存"}
     def clear_session(self) -> None:
@@ -867,7 +873,7 @@ class SyncHostEngine:
                 "source": "userscript-push",
             }
             self._save_cache()
-        if cookie_str:
+        if cookie_str and not self.logged_in:
             try:
                 self.set_cookie(cookie_str, remember=True)
             except Exception:
