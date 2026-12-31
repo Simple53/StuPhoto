@@ -747,7 +747,11 @@
           <div class="card-title-row">
             <div class="card-title">方式二：工作电脑主机（Tailscale / 局域网）</div>
           </div>
-          <div class="card-desc">在工作电脑运行「启动请销假自动同步.bat」，手机通过 Tailscale 链接直连，支持附件预览与 ZIP 打包导出。</div>
+          <div class="card-desc">在工作电脑运行「启动请销假自动同步.bat」，使用独立托管窗口登录一次即可自动抓取并加密保存 Cookie（含 HttpOnly），无需再依赖油猴插件。手机通过 Tailscale 链接直连即可秒看原图附件与一键审批。</div>
+          <div style="display:grid;grid-template-columns:1fr auto;gap:8px;margin-top:10px;">
+            <button type="button" class="flat-btn primary sm" onclick="bridgeOpenSchoolLogin(false)">打开独立托管登录窗口</button>
+            <button type="button" class="flat-btn danger sm" onclick="bridgeOpenSchoolLogin(true)">清缓存重登</button>
+          </div>
           <div id="leaveHostTokenRow" style="display:none;flex-direction:column;gap:8px;margin-top:10px;">
             <div style="display:flex;gap:8px;">
               <input id="leaveHostTokenInput" type="password" class="leave-input" style="flex:1;" placeholder="粘贴工作电脑窗口显示的专属口令">
@@ -1215,6 +1219,6 @@
     </div>
   </div>
   <div class="toast-box" id="toastBox"></div>
-  <script src="app.js?v=0.0.4-r10"></script>
+  <script src="app.js?v=0.0.4-r11"></script>
 </body>
 </html>

@@ -5,7 +5,7 @@
 (function () {
   'use strict';
   const APP_VERSION = '0.0.4';
-  const BUILD_REVISION = '0.0.4-r10';
+  const BUILD_REVISION = '0.0.4-r11';
   const GITHUB_REPO = 'Simple53/StuPhoto';
   const DEFAULT_NNU_EMAP_URL = 'https://ehallapp.nnu.edu.cn/qljfw/sys/lwNjnuStuLeaveManagement/index.do#/review';
   const STORAGE_KEY_LEAVE_AUTH_ENC = 'StuPhoto_leave_auth_enc_v1';
@@ -3484,15 +3484,14 @@
     }
     return { online: false, mode: 'none', loggedIn: false };
   }
-  async function bridgeOpenSchoolLogin() {
+  async function bridgeOpenSchoolLogin(resetProfile = false) {
     const resEl = document.getElementById('leaveGwTestResult');
     const rawUrl = String(document.getElementById('leaveEmapEntryUrl')?.value || '').trim() || DEFAULT_NNU_EMAP_URL;
-    const remember = Boolean(document.getElementById('leaveRememberEmap')?.checked);
+    const remember = true;
     leaveEmapEntryUrl = rawUrl;
     if (remember) {
       try {
-        await saveEncryptedLeaveAuth({ emapEntryUrl: leaveEmapEntryUrl, gatewayToken: leaveSessionToken });
-        updateLeaveCryptoStatusUI();
+        await persistAuthBundle();
       } catch (e) {}
     }
     try {
@@ -3509,7 +3508,7 @@
       const r = await bridgeFetch('/session/open', {
         method: 'POST',
         auth: true,
-        jsonBody: { entryUrl: rawUrl, remember },
+        jsonBody: { entryUrl: rawUrl, remember, resetProfile: Boolean(resetProfile) },
         timeoutMs: 12000
       });
       if (!r.ok) throw new Error(r.data?.error || `HTTP ${r.status}`);

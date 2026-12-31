@@ -783,11 +783,17 @@ class SyncHostEngine:
                 self.session_expired = True
             self.logged_in = False
         return ok
-    def open_login(self, entry_url: str | None = None, remember: bool = True) -> dict[str, Any]:
+    def open_login(self, entry_url: str | None = None, remember: bool = True, reset_profile: bool = False) -> dict[str, Any]:
         with self.lock:
             self.remember = bool(remember)
             if entry_url and entry_url.startswith("https://"):
                 self.entry_url = entry_url.strip()
+            if reset_profile:
+                self._close_browser()
+                self.cookies, self.logged_in, self.session_expired = {}, False, False
+                SESSION_FILE.unlink(missing_ok=True)
+                shutil.rmtree(PROFILE_DIR, ignore_errors=True)
+                _log("已清空独立托管浏览器缓存，准备打开全新登录窗口")
             if self.probe_session(allow_cdp=True):
                 return {"ok": True, "loggedIn": True, "message": "校方登录态有效，可直接同步"}
             if self.is_browser_running():
@@ -800,6 +806,7 @@ class SyncHostEngine:
                 self.cdp_port = int(s.getsockname()[1])
             PROFILE_DIR.mkdir(parents=True, exist_ok=True)
             self.temp_dir = None
+            _log(f"正在打开独立托管登录窗口 (CDP 端口 {self.cdp_port})...")
             self.browser_proc = subprocess.Popen(
                 [
                     exe,
@@ -822,7 +829,7 @@ class SyncHostEngine:
             while time.time() < end and self.is_browser_running() and not self.stop_event.is_set():
                 time.sleep(1.5)
                 if self.harvest_cdp_cookies() and self.probe_session(allow_cdp=False):
-                    _log("校方登录成功，已加密持久化并启动后台同步。")
+                    _log(f"校方登录成功，已捕获 {len(self.cookies)} 个 Cookie 并加密持久化，启动后台同步")
                     try:
                         self.sync_leaves(force=True)
                     except Exception:
@@ -1363,7 +1370,7 @@ def make_handler(engine: SyncHostEngine, host_token: str, port: int):
             try:
                 body = self._read_body()
                 if path == "/session/open":
-                    return self._json(engine.open_login(body.get("entryUrl"), body.get("remember", True)))
+                    return self._json(engine.open_login(body.get("entryUrl"), body.get("remember", True), bool(body.get("resetProfile", False))))
                 if path == "/session/check":
                     engine.probe_session(allow_cdp=True, is_heartbeat=bool(body.get("heartbeat")))
                     return self._json(engine.status_dict(port))
